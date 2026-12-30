@@ -628,7 +628,10 @@ impl Page {
     ///
     /// Returns `Ok(())` if the range is valid, otherwise `PageError::OutOfBounds`.
     fn assert_offset_within_bounds(&self, offset: usize, size: usize) -> anyhow::Result<()> {
-        if offset + size > self.content.len() {
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > self.content.len())
+        {
             Err(Error::new(PageError::OutOfBounds))
         } else {
             Ok(())

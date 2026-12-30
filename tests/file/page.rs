@@ -1,3 +1,4 @@
+use proptest::{collection::vec, prelude::*};
 use rimple::file::Page;
 use rimple::file::page::PageError;
 
@@ -106,6 +107,16 @@ fn integer_at_last_valid_offset() {
 fn get_i32_out_of_bounds() {
     let page = Page::with_size(8);
     let err = page.get_i32(5).unwrap_err();
+    assert!(matches!(page_error(err), PageError::OutOfBounds));
+}
+
+#[test]
+fn offset_near_usize_max_is_out_of_bounds() {
+    let mut page = Page::with_size(8);
+
+    let err = page.get_i32(usize::MAX - 1).unwrap_err();
+    assert!(matches!(page_error(err), PageError::OutOfBounds));
+    let err = page.set_i32(usize::MAX - 1, 0).unwrap_err();
     assert!(matches!(page_error(err), PageError::OutOfBounds));
 }
 
@@ -451,4 +462,149 @@ fn overwriting_value() {
     page.set_string(0, "longer").unwrap();
     page.set_string(0, "ab").unwrap();
     assert_eq!(page.get_string(0).unwrap(), "ab");
+}
+
+// --- properties ---------------------------------------------------------------
+
+/// Arbitrary page content with an offset at which `size` bytes fit.
+fn content_and_offset(size: usize) -> impl Strategy<Value = (Vec<u8>, usize)> {
+    vec(any::<u8>(), size..size + 64).prop_flat_map(move |content| {
+        let last = content.len() - size;
+        (Just(content), 0..=last)
+    })
+}
+
+/// Returns `content` with `field` written at `offset`.
+fn with_field(content: &[u8], offset: usize, field: &[u8]) -> Vec<u8> {
+    let mut expected = content.to_vec();
+    expected[offset..offset + field.len()].copy_from_slice(field);
+    expected
+}
+
+/// Returns whether `result` is `Ok`. Fails on errors other than `OutOfBounds`.
+fn in_bounds<T>(result: anyhow::Result<T>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(err) => {
+            let err = page_error(err);
+            assert!(matches!(err, PageError::OutOfBounds), "unexpected {err:?}");
+            false
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn i32_is_written_big_endian_and_reads_back(
+        (content, offset) in content_and_offset(4),
+        value in any::<i32>(),
+    ) {
+        let mut page = Page::with_bytes(&content);
+        page.set_i32(offset, value).unwrap();
+
+        prop_assert_eq!(page.content(), with_field(&content, offset, &value.to_be_bytes()));
+        prop_assert_eq!(page.get_i32(offset).unwrap(), value);
+    }
+
+    #[test]
+    fn u32_is_written_big_endian_and_reads_back(
+        (content, offset) in content_and_offset(4),
+        value in any::<u32>(),
+    ) {
+        let mut page = Page::with_bytes(&content);
+        page.set_u32(offset, value).unwrap();
+
+        prop_assert_eq!(page.content(), with_field(&content, offset, &value.to_be_bytes()));
+        prop_assert_eq!(page.get_u32(offset).unwrap(), value);
+    }
+
+    #[test]
+    fn usize_is_stored_as_u32_and_larger_values_are_rejected(
+        (content, offset) in content_and_offset(4),
+        value in prop_oneof![any::<u32>().prop_map(|v| usize::try_from(v).unwrap()), any::<usize>()],
+    ) {
+        let mut page = Page::with_bytes(&content);
+        let result = page.set_usize(offset, value);
+
+        if let Ok(stored) = u32::try_from(value) {
+            result.unwrap();
+            prop_assert_eq!(page.content(), with_field(&content, offset, &stored.to_be_bytes()));
+            prop_assert_eq!(page.get_usize(offset).unwrap(), value);
+        } else {
+            let err = page_error(result.unwrap_err());
+            prop_assert!(matches!(err, PageError::ValueTooLarge { .. }), "unexpected {err:?}");
+            prop_assert_eq!(page.content(), &content[..]);
+        }
+    }
+
+    #[test]
+    fn bytes_are_written_length_prefixed_and_read_back(
+        ((content, offset), bytes) in vec(any::<u8>(), 0..32)
+            .prop_flat_map(|bytes| (content_and_offset(4 + bytes.len()), Just(bytes))),
+    ) {
+        let mut page = Page::with_bytes(&content);
+        page.set_bytes(offset, &bytes).unwrap();
+
+        let length = u32::try_from(bytes.len()).unwrap().to_be_bytes();
+        let field = [&length[..], &bytes].concat();
+        prop_assert_eq!(page.content(), with_field(&content, offset, &field));
+        prop_assert_eq!(page.get_bytes(offset).unwrap(), &bytes[..]);
+    }
+
+    #[test]
+    fn strings_read_back(
+        ((content, offset), s) in any::<String>()
+            .prop_flat_map(|s| (content_and_offset(4 + s.len()), Just(s))),
+    ) {
+        let mut page = Page::with_bytes(&content);
+        page.set_string(offset, &s).unwrap();
+
+        prop_assert_eq!(page.get_string(offset).unwrap(), s);
+    }
+
+    #[test]
+    fn get_bytes_returns_the_bytes_the_length_prefix_covers(
+        (mut content, offset) in content_and_offset(4),
+        length in 0u32..80,
+    ) {
+        content[offset..offset + 4].copy_from_slice(&length.to_be_bytes());
+        let page = Page::with_bytes(&content);
+        let start = offset + 4;
+        let end = start + usize::try_from(length).unwrap();
+
+        match page.get_bytes(offset) {
+            Ok(bytes) => prop_assert_eq!(bytes, &content[start..end]),
+            Err(err) => {
+                prop_assert!(end > content.len());
+                let err = page_error(err);
+                prop_assert!(matches!(err, PageError::InvalidData), "unexpected {err:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn any_offset_either_fits_or_is_out_of_bounds(
+        // proptest draws integers uniformly, so the edges are added explicitly.
+        (len, offset) in (0usize..64).prop_flat_map(|len| {
+            (Just(len), prop_oneof![0..len + 8, usize::MAX - 8..=usize::MAX, any::<usize>()])
+        }),
+    ) {
+        // The page is zeroed, so every length prefix is 0 and only the
+        // 4-byte field itself has to fit.
+        let fits = offset.checked_add(4).is_some_and(|end| end <= len);
+        let mut page = Page::with_size(len);
+
+        prop_assert_eq!(in_bounds(page.get_i32(offset)), fits);
+        prop_assert_eq!(in_bounds(page.get_u32(offset)), fits);
+        prop_assert_eq!(in_bounds(page.get_usize(offset)), fits);
+        prop_assert_eq!(in_bounds(page.get_offset(offset)), fits);
+        prop_assert_eq!(in_bounds(page.get_bytes(offset)), fits);
+        prop_assert_eq!(in_bounds(page.get_string(offset)), fits);
+        prop_assert_eq!(in_bounds(page.set_i32(offset, 0)), fits);
+        prop_assert_eq!(in_bounds(page.set_u32(offset, 0)), fits);
+        prop_assert_eq!(in_bounds(page.set_usize(offset, 0)), fits);
+        prop_assert_eq!(in_bounds(page.set_offset(offset, 0)), fits);
+        prop_assert_eq!(in_bounds(page.set_bytes(offset, &[])), fits);
+        prop_assert_eq!(in_bounds(page.set_string(offset, "")), fits);
+    }
 }

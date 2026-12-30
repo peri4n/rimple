@@ -59,7 +59,7 @@ impl RecoveryManager {
         offset: usize,
         _new_value: i32,
     ) -> anyhow::Result<usize> {
-        let old_val = buffer.contents().get_integer(offset)?;
+        let old_val = buffer.contents().get_i32(offset)?;
         let page_id = buffer
             .page_id()
             .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
@@ -95,7 +95,7 @@ impl RecoveryManager {
         let mut ctx = UndoContext {
             buffer_manager: self.buffer_manager.clone(),
         };
-        for entry in self.log_manager.iter()? {
+        for entry in self.log_manager.records()? {
             let log_record = from_page(&entry)?;
             if log_record.op() == TxOp::Start {
                 return Ok(());
@@ -111,7 +111,7 @@ impl RecoveryManager {
         let mut ctx = UndoContext {
             buffer_manager: self.buffer_manager.clone(),
         };
-        for entry in self.log_manager.iter().unwrap() {
+        for entry in self.log_manager.records().unwrap() {
             let log_record = from_page(&entry).unwrap();
             // TODO: maybe a match statement would be better here
             if log_record.op() == TxOp::Checkpoint {

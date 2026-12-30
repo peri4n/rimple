@@ -13,14 +13,14 @@ pub struct StartRecord {
 impl StartRecord {
     pub fn new(page: Page) -> anyhow::Result<Self> {
         let tpos = mem::size_of::<i32>();
-        let tx_num = page.get_integer(tpos)?;
+        let tx_num = page.get_i32(tpos)?;
         Ok(StartRecord { tx_num })
     }
 
     pub(crate) fn write_to_log(log_manager: &LogManager, tx_num: i32) -> anyhow::Result<usize> {
         let mut page = Page::with_size(mem::size_of::<i32>() * 2);
-        page.set_integer(0, TxOp::Start as i32)?;
-        page.set_integer(mem::size_of::<i32>(), tx_num)?;
+        page.set_i32(0, TxOp::Start as i32)?;
+        page.set_i32(mem::size_of::<i32>(), tx_num)?;
         log_manager.append(page.content())
     }
 }

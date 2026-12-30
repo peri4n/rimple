@@ -11,7 +11,7 @@ pub struct RollbackRecord {
 impl RollbackRecord {
     pub fn new(page: Page) -> anyhow::Result<Self> {
         let tpos = std::mem::size_of::<i32>();
-        let tx_num = page.get_integer(tpos)?;
+        let tx_num = page.get_i32(tpos)?;
         Ok(RollbackRecord { tx_num })
     }
 
@@ -20,8 +20,8 @@ impl RollbackRecord {
         tx_num: i32,
     ) -> anyhow::Result<usize> {
         let mut page = Page::with_size(std::mem::size_of::<i32>() * 2);
-        page.set_integer(0, crate::tx::recovery::logrecord::TxOp::Rollback as i32)?;
-        page.set_integer(std::mem::size_of::<i32>(), tx_num)?;
+        page.set_i32(0, crate::tx::recovery::logrecord::TxOp::Rollback as i32)?;
+        page.set_i32(std::mem::size_of::<i32>(), tx_num)?;
 
         log_manager.append(page.content())
     }

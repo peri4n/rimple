@@ -37,7 +37,7 @@ pub trait LogRecord {
 
 pub fn from_page(bytes: &[u8]) -> anyhow::Result<Box<dyn LogRecord>> {
     let page = Page::with_bytes(bytes);
-    let op_code = page.get_integer(0)?;
+    let op_code = page.get_i32(0)?;
     let op = match op_code {
         0 => TxOp::Checkpoint,
         1 => TxOp::Start,

@@ -43,7 +43,10 @@ impl FileManager {
     /// # Arguments
     ///
     /// * `path` - The directory path where files will be managed
-    /// * `page_size` - The fixed size of each page in bytes
+    /// * `page_size` - The fixed size of each page in bytes, between 1 and
+    ///   `u32::MAX`. Positions and lengths within a page are stored as 4-byte
+    ///   integers (see [`Page::get_offset`]), so a larger page could not be
+    ///   addressed.
     ///
     /// # Returns
     ///
@@ -51,9 +54,17 @@ impl FileManager {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error if the directory cannot be created or accessed,
-    /// or if a temporary file cannot be removed.
+    /// Returns an error of kind `InvalidInput` if `page_size` is 0 or larger
+    /// than `u32::MAX`. Returns an I/O error if the directory cannot be created
+    /// or accessed, or if a temporary file cannot be removed.
     pub fn new(path: impl AsRef<Path>, page_size: usize) -> io::Result<Self> {
+        if page_size == 0 || u32::try_from(page_size).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Page size must be between 1 and {}, got {page_size}", u32::MAX),
+            ));
+        }
+
         debug!("Start to initialize file manager");
         let path_buf = path.as_ref().to_path_buf();
         let is_new = !path_buf.exists();

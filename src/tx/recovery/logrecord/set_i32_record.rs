@@ -16,15 +16,15 @@ pub struct SetI32Record {
 impl SetI32Record {
     pub fn new(page: Page) -> anyhow::Result<Self> {
         let tpos = mem::size_of::<i32>();
-        let tx_num = page.get_integer(tpos)?;
+        let tx_num = page.get_i32(tpos)?;
         let fpos = tpos + mem::size_of::<i32>();
         let file_name = page.get_string(fpos)?;
         let bpos = fpos + Page::max_length(&file_name);
-        let block_num = page.get_integer(bpos)? as u64;
+        let block_num = page.get_i32(bpos)? as u64;
         let opos = bpos + mem::size_of::<i32>();
-        let offset = page.get_integer(opos)?;
+        let offset = page.get_i32(opos)?;
         let vpos = opos + mem::size_of::<i32>();
-        let value = page.get_integer(vpos)?;
+        let value = page.get_i32(vpos)?;
         Ok(SetI32Record {
             tx_num,
             page_id: PageId::new(file_name.into(), block_num),
@@ -48,12 +48,12 @@ impl SetI32Record {
         let record_size = vpos + mem::size_of::<i32>();
 
         let mut page = Page::with_size(record_size);
-        page.set_integer(0, crate::tx::recovery::logrecord::TxOp::SetI32 as i32)?;
-        page.set_integer(tpos, tx_num)?;
+        page.set_i32(0, crate::tx::recovery::logrecord::TxOp::SetI32 as i32)?;
+        page.set_i32(tpos, tx_num)?;
         page.set_string(fpos, page_id.path().to_str().unwrap())?;
-        page.set_integer(bpos, page_id.block_no() as i32)?;
-        page.set_integer(opos, offset as i32)?;
-        page.set_integer(vpos, value)?;
+        page.set_i32(bpos, page_id.block_no() as i32)?;
+        page.set_i32(opos, offset as i32)?;
+        page.set_i32(vpos, value)?;
 
         log_manager.append(page.content())
     }
@@ -73,7 +73,7 @@ impl LogRecord for SetI32Record {
         {
             let mut buf = buf_arc.lock().unwrap();
             let p = buf.contents_mut();
-            p.set_integer(self.offset as usize, self.value)?;
+            p.set_i32(self.offset as usize, self.value)?;
             buf.set_modified(self.tx_num, -1);
         }
         ctx.buffer_manager.lock().unwrap().unpin(buf_arc)?;

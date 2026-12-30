@@ -53,75 +53,171 @@ fn content_mut_modifies_page() {
 fn integer_roundtrip() {
     let mut page = Page::with_size(16);
     for (offset, value) in [(0, 0), (4, 42), (8, -1), (12, i32::MAX)] {
-        page.set_integer(offset, value).unwrap();
-        assert_eq!(page.get_integer(offset).unwrap(), value);
+        page.set_i32(offset, value).unwrap();
+        assert_eq!(page.get_i32(offset).unwrap(), value);
     }
 }
 
 #[test]
 fn integer_extremes_roundtrip() {
     let mut page = Page::with_size(8);
-    page.set_integer(0, i32::MIN).unwrap();
-    page.set_integer(4, i32::MAX).unwrap();
-    assert_eq!(page.get_integer(0).unwrap(), i32::MIN);
-    assert_eq!(page.get_integer(4).unwrap(), i32::MAX);
+    page.set_i32(0, i32::MIN).unwrap();
+    page.set_i32(4, i32::MAX).unwrap();
+    assert_eq!(page.get_i32(0).unwrap(), i32::MIN);
+    assert_eq!(page.get_i32(4).unwrap(), i32::MAX);
 }
 
 #[test]
 fn integer_is_stored_big_endian() {
     let mut page = Page::with_size(4);
-    page.set_integer(0, 0x0102_0304).unwrap();
+    page.set_i32(0, 0x0102_0304).unwrap();
     assert_eq!(page.content(), &[0x01, 0x02, 0x03, 0x04]);
 }
 
 #[test]
-fn get_integer_reads_big_endian() {
+fn get_i32_reads_big_endian() {
     let page = Page::with_bytes(&[0xFF, 0xFF, 0xFF, 0xFE]);
-    assert_eq!(page.get_integer(0).unwrap(), -2);
+    assert_eq!(page.get_i32(0).unwrap(), -2);
 }
 
 #[test]
 fn integer_at_unaligned_offset() {
     let mut page = Page::with_size(7);
-    page.set_integer(3, 12345).unwrap();
-    assert_eq!(page.get_integer(3).unwrap(), 12345);
+    page.set_i32(3, 12345).unwrap();
+    assert_eq!(page.get_i32(3).unwrap(), 12345);
     assert_eq!(&page.content()[..3], &[0, 0, 0]);
 }
 
 #[test]
-fn set_integer_does_not_touch_neighbouring_bytes() {
+fn set_i32_does_not_touch_neighbouring_bytes() {
     let mut page = Page::with_bytes(&[0xAA; 8]);
-    page.set_integer(2, 0).unwrap();
+    page.set_i32(2, 0).unwrap();
     assert_eq!(page.content(), &[0xAA, 0xAA, 0, 0, 0, 0, 0xAA, 0xAA]);
 }
 
 #[test]
 fn integer_at_last_valid_offset() {
     let mut page = Page::with_size(8);
-    page.set_integer(4, 7).unwrap();
-    assert_eq!(page.get_integer(4).unwrap(), 7);
+    page.set_i32(4, 7).unwrap();
+    assert_eq!(page.get_i32(4).unwrap(), 7);
 }
 
 #[test]
-fn get_integer_out_of_bounds() {
+fn get_i32_out_of_bounds() {
     let page = Page::with_size(8);
-    let err = page.get_integer(5).unwrap_err();
+    let err = page.get_i32(5).unwrap_err();
     assert!(matches!(page_error(err), PageError::OutOfBounds));
 }
 
 #[test]
-fn get_integer_on_too_small_page() {
+fn get_i32_on_too_small_page() {
     let page = Page::with_size(3);
-    let err = page.get_integer(0).unwrap_err();
+    let err = page.get_i32(0).unwrap_err();
     assert!(matches!(page_error(err), PageError::OutOfBounds));
 }
 
 #[test]
-fn set_integer_out_of_bounds_leaves_page_unchanged() {
+fn set_i32_out_of_bounds_leaves_page_unchanged() {
     let mut page = Page::with_size(8);
-    let err = page.set_integer(6, 1).unwrap_err();
+    let err = page.set_i32(6, 1).unwrap_err();
     assert!(matches!(page_error(err), PageError::OutOfBounds));
     assert!(page.content().iter().all(|&b| b == 0));
+}
+
+// --- usize and offsets ----------------------------------------------------
+
+fn u32_max() -> usize {
+    usize::try_from(u32::MAX).unwrap()
+}
+
+#[test]
+fn usize_roundtrip() {
+    let mut page = Page::with_size(12);
+    for (offset, value) in [(0, 0), (4, 42), (8, u32_max())] {
+        page.set_usize(offset, value).unwrap();
+        assert_eq!(page.get_usize(offset).unwrap(), value);
+    }
+}
+
+#[test]
+fn usize_is_stored_like_an_i32() {
+    let mut page = Page::with_size(4);
+    page.set_usize(0, 0x0102_0304).unwrap();
+    assert_eq!(page.content(), &[0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(page.get_i32(0).unwrap(), 0x0102_0304);
+}
+
+#[test]
+fn usize_above_i32_max_roundtrip() {
+    let mut page = Page::with_size(4);
+    let value = usize::try_from(i32::MAX).unwrap() + 1;
+    page.set_usize(0, value).unwrap();
+    assert_eq!(page.content(), &[0x80, 0x00, 0x00, 0x00]);
+    assert_eq!(page.get_usize(0).unwrap(), value);
+}
+
+#[test]
+fn set_usize_rejects_values_above_u32_max() {
+    let mut page = Page::with_size(4);
+    let err = page.set_usize(0, u32_max() + 1).unwrap_err();
+    match page_error(err) {
+        PageError::ValueTooLarge { value, max } => {
+            assert_eq!(value, u32_max() + 1);
+            assert_eq!(max, u32_max());
+        }
+        other => panic!("expected ValueTooLarge, got {other:?}"),
+    }
+    assert!(page.content().iter().all(|&b| b == 0));
+}
+
+#[test]
+fn get_usize_reads_all_four_bytes_as_unsigned() {
+    let page = Page::with_bytes(&[0xFF, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(page.get_usize(0).unwrap(), u32_max());
+}
+
+#[test]
+fn usize_out_of_bounds() {
+    let mut page = Page::with_size(6);
+    let err = page.set_usize(3, 1).unwrap_err();
+    assert!(matches!(page_error(err), PageError::OutOfBounds));
+    let err = page.get_usize(3).unwrap_err();
+    assert!(matches!(page_error(err), PageError::OutOfBounds));
+}
+
+#[test]
+fn offset_roundtrip_up_to_the_page_size() {
+    let mut page = Page::with_size(16);
+    for value in [0, 4, 16] {
+        page.set_offset(0, value).unwrap();
+        assert_eq!(page.get_offset(0).unwrap(), value);
+    }
+}
+
+#[test]
+fn set_offset_rejects_positions_past_the_page() {
+    let mut page = Page::with_size(16);
+    let err = page.set_offset(0, 17).unwrap_err();
+    assert!(matches!(
+        page_error(err),
+        PageError::ValueTooLarge { value: 17, max: 16 }
+    ));
+    assert!(page.content().iter().all(|&b| b == 0));
+}
+
+#[test]
+fn get_offset_rejects_positions_past_the_page() {
+    let mut page = Page::with_size(16);
+    page.set_usize(0, 17).unwrap();
+    let err = page.get_offset(0).unwrap_err();
+    assert!(matches!(page_error(err), PageError::InvalidData));
+}
+
+#[test]
+fn get_offset_rejects_values_with_the_high_bit_set() {
+    let page = Page::with_bytes(&[0xFF, 0xFF, 0xFF, 0xF0, 0, 0, 0, 0]);
+    let err = page.get_offset(0).unwrap_err();
+    assert!(matches!(page_error(err), PageError::InvalidData));
 }
 
 // --- bytes ----------------------------------------------------------------
@@ -159,7 +255,7 @@ fn bytes_at_offset() {
     let mut page = Page::with_size(32);
     page.set_bytes(10, b"abc").unwrap();
     assert_eq!(page.get_bytes(10).unwrap(), b"abc");
-    assert_eq!(page.get_integer(10).unwrap(), 3);
+    assert_eq!(page.get_i32(10).unwrap(), 3);
 }
 
 #[test]
@@ -251,7 +347,7 @@ fn unicode_string_roundtrip() {
     page.set_string(4, s).unwrap();
     assert_eq!(page.get_string(4).unwrap(), s);
     // Length prefix counts UTF-8 bytes, not chars.
-    assert_eq!(page.get_integer(4).unwrap() as usize, s.len());
+    assert_eq!(page.get_i32(4).unwrap() as usize, s.len());
 }
 
 #[test]
@@ -303,15 +399,15 @@ fn get_string_out_of_bounds() {
 #[test]
 fn mixed_values_in_one_page() {
     let mut page = Page::with_size(64);
-    page.set_integer(0, 7).unwrap();
+    page.set_i32(0, 7).unwrap();
     page.set_string(4, "name").unwrap();
     page.set_bytes(12, &[9, 8, 7]).unwrap();
-    page.set_integer(19, -100).unwrap();
+    page.set_i32(19, -100).unwrap();
 
-    assert_eq!(page.get_integer(0).unwrap(), 7);
+    assert_eq!(page.get_i32(0).unwrap(), 7);
     assert_eq!(page.get_string(4).unwrap(), "name");
     assert_eq!(page.get_bytes(12).unwrap(), &[9, 8, 7]);
-    assert_eq!(page.get_integer(19).unwrap(), -100);
+    assert_eq!(page.get_i32(19).unwrap(), -100);
 }
 
 #[test]

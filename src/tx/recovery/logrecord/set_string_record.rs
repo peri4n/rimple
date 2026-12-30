@@ -18,13 +18,13 @@ impl SetStringRecord {
     // The real interface is: "Restore it from a byte slice".
     pub fn new(page: Page) -> anyhow::Result<Self> {
         let tpos = mem::size_of::<i32>();
-        let tx_num = page.get_integer(tpos)?;
+        let tx_num = page.get_i32(tpos)?;
         let fpos = tpos + mem::size_of::<i32>();
         let file_name = page.get_string(fpos)?;
         let bpos = fpos + Page::max_length(&file_name);
-        let block_num = page.get_integer(bpos)? as u64;
+        let block_num = page.get_i32(bpos)? as u64;
         let opos = bpos + mem::size_of::<i32>();
-        let offset = page.get_integer(opos)? as usize;
+        let offset = page.get_i32(opos)? as usize;
         let vpos = opos + mem::size_of::<i32>();
         let value = page.get_string(vpos)?;
         Ok(SetStringRecord {
@@ -50,11 +50,11 @@ impl SetStringRecord {
         let record_size = vpos + Page::max_length(value);
 
         let mut page = Page::with_size(record_size);
-        page.set_integer(0, TxOp::SetString as i32)?;
-        page.set_integer(tpos, tx_num)?;
+        page.set_i32(0, TxOp::SetString as i32)?;
+        page.set_i32(tpos, tx_num)?;
         page.set_string(fpos, page_id.path().to_str().unwrap())?;
-        page.set_integer(bpos, page_id.block_no() as i32)?;
-        page.set_integer(opos, offset as i32)?;
+        page.set_i32(bpos, page_id.block_no() as i32)?;
+        page.set_i32(opos, offset as i32)?;
         page.set_string(vpos, value)?;
         log_manager.append(page.content())
     }

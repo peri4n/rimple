@@ -7,7 +7,7 @@ use crate::{
 
 /// Iterates over the log records on disk, newest first.
 ///
-/// A `LogIterator` is created with [`LogManager::iter`](crate::log::manager::LogManager::iter).
+/// A `LogIterator` is created with [`LogManager::records`](crate::log::manager::LogManager::records).
 /// It starts at the newest record of the last log page, walks through that
 /// page towards its end, and then continues with the previous page until the
 /// first page of the log file is exhausted. Empty pages are skipped.

@@ -21,6 +21,21 @@ fn create_a_new_database_directory() {
 }
 
 #[test]
+fn page_size_must_be_between_one_and_u32_max() {
+    // setup
+    let tmp = tempfile::tempdir().unwrap();
+    let too_large = usize::try_from(u32::MAX).unwrap() + 1;
+
+    // test + verify
+    for page_size in [0, too_large] {
+        let err = FileManager::new(&tmp, page_size).err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "page size {page_size}");
+    }
+    let largest = usize::try_from(u32::MAX).unwrap();
+    assert_eq!(FileManager::new(&tmp, largest).unwrap().page_size(), largest);
+}
+
+#[test]
 fn temporary_files_are_removed_on_initialization() {
     // setup
     let tmp = tempfile::tempdir().unwrap();
@@ -61,7 +76,7 @@ fn writing_a_single_page_and_reading_it_is_consistent() {
     let (fm, tmp) = temp_file_manager(4096);
     let mut page = Page::with_size(4096);
     page.set_string(0, "Hello, world!").unwrap();
-    page.set_integer(100, 42).unwrap();
+    page.set_i32(100, 42).unwrap();
     let path = tmp.path().join("pagefile");
     let page_id = PageId::new(path.clone(), 0);
 
@@ -75,7 +90,7 @@ fn writing_a_single_page_and_reading_it_is_consistent() {
 
     // verify
     assert_eq!(read_page.get_string(0).unwrap(), "Hello, world!");
-    assert_eq!(read_page.get_integer(100).unwrap(), 42);
+    assert_eq!(read_page.get_i32(100).unwrap(), 42);
 }
 
 #[test]

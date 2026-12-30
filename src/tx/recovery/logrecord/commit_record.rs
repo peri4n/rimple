@@ -10,7 +10,7 @@ pub struct CommitRecord {
 impl CommitRecord {
     pub fn new(page: Page) -> anyhow::Result<Self> {
         let tpos = std::mem::size_of::<i32>();
-        let tx_num = page.get_integer(tpos)?;
+        let tx_num = page.get_i32(tpos)?;
         Ok(CommitRecord { tx_num })
     }
 
@@ -19,8 +19,8 @@ impl CommitRecord {
         tx_num: i32,
     ) -> anyhow::Result<usize> {
         let mut page = Page::with_size(std::mem::size_of::<i32>() * 2);
-        page.set_integer(0, TxOp::Commit as i32)?;
-        page.set_integer(std::mem::size_of::<i32>(), tx_num)?;
+        page.set_i32(0, TxOp::Commit as i32)?;
+        page.set_i32(std::mem::size_of::<i32>(), tx_num)?;
 
         log_manager.append(page.content())
     }

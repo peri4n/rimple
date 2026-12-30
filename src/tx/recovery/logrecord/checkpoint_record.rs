@@ -16,8 +16,8 @@ impl CheckpointRecord {
         tx_num: i32,
     ) -> anyhow::Result<usize> {
         let mut page = Page::with_size(std::mem::size_of::<i32>() * 2);
-        page.set_integer(0, TxOp::Checkpoint as i32)?;
-        page.set_integer(std::mem::size_of::<i32>(), tx_num)?;
+        page.set_i32(0, TxOp::Checkpoint as i32)?;
+        page.set_i32(std::mem::size_of::<i32>(), tx_num)?;
         log_manager.append(page.content())
     }
 }

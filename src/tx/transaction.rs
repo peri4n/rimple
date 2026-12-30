@@ -87,7 +87,7 @@ impl Transaction {
             .unwrap()
             .lock()
             .unwrap();
-        buff.contents().get_integer(offset)
+        buff.contents().get_i32(offset)
     }
 
     pub fn set_int(
@@ -110,7 +110,7 @@ impl Transaction {
             lsn = rm.set_int(&mut buff, offset, value)?.try_into().unwrap();
         }
         let p = buff.contents_mut();
-        p.set_integer(offset, value)?;
+        p.set_i32(offset, value)?;
         buff.set_modified(self.tx_num, lsn);
 
         Ok(())

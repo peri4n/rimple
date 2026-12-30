@@ -21,21 +21,21 @@ fn mk_record(s: &str, i: i32) -> Vec<u8> {
     let npos = max_length(s);
     let mut page = Page::with_size(npos + std::mem::size_of::<i32>());
     page.set_string(0, s).unwrap();
-    page.set_integer(npos, i).unwrap();
+    page.set_i32(npos, i).unwrap();
     page.content().to_vec()
 }
 
 fn parse_entry(bytes: &[u8]) -> (String, i32) {
     let page = Page::with_bytes(bytes);
     let s = page.get_string(0).unwrap();
-    let i = page.get_integer(max_length(&s)).unwrap();
+    let i = page.get_i32(max_length(&s)).unwrap();
     (s, i)
 }
 
 #[test]
 fn empty_log_iterates_nothing() {
     let (log, _tmp) = temp_log_manager(4096);
-    let items: Vec<_> = log.iter().unwrap().collect();
+    let items: Vec<_> = log.records().unwrap().collect();
     assert!(items.is_empty());
 }
 
@@ -46,7 +46,7 @@ fn iter_sees_records_that_were_not_flushed() {
         lm.append(&mk_record("rec", i)).unwrap();
     }
 
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
 
     let exp: Vec<_> = (1..=3).rev().map(|i| ("rec".to_string(), i)).collect();
     assert_eq!(got, exp);
@@ -60,7 +60,7 @@ fn iter_sees_unflushed_records_on_the_newest_of_several_pages() {
         lm.append(&mk_record(&format!("rec{i:03}"), i)).unwrap();
     }
 
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e).1).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e).1).collect();
 
     assert_eq!(got, (1..=8).rev().collect::<Vec<_>>());
 }
@@ -69,14 +69,14 @@ fn iter_sees_unflushed_records_on_the_newest_of_several_pages() {
 fn iter_makes_unflushed_records_durable() {
     let (lm, tmp) = temp_log_manager(4096);
     lm.append(&mk_record("rec", 1)).unwrap();
-    let _ = lm.iter().unwrap();
+    let _ = lm.records().unwrap();
 
     let reopened = LogManager::new(
         Arc::new(FileManager::new(tmp.path(), 4096).unwrap()),
         tmp.path().join("logfile"),
     )
     .unwrap();
-    let got: Vec<_> = reopened.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = reopened.records().unwrap().map(|e| parse_entry(&e)).collect();
     assert_eq!(got, vec![("rec".to_string(), 1)]);
 }
 
@@ -93,7 +93,7 @@ fn append_and_iter_single_page() {
     lm.flush(last_lsn).unwrap();
 
     let got: Vec<_> = lm
-        .iter()
+        .records()
         .unwrap()
         .map(|e| parse_entry(&e))
         .collect();
@@ -119,7 +119,7 @@ fn append_across_pages_iterates_newest_page_first() {
     lm.flush(last_lsn).unwrap();
 
     let got: Vec<_> = lm
-        .iter()
+        .records()
         .unwrap()
         .map(|e| parse_entry(&e).0)
         .collect();
@@ -158,7 +158,7 @@ fn concurrent_appends_get_unique_lsns_and_are_all_stored() {
     assert_eq!(lsns, (1..=total).collect::<Vec<_>>());
 
     lm.flush(total).unwrap();
-    let mut got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let mut got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     got.sort();
     let mut exp: Vec<_> = (0..THREADS)
         .flat_map(|t| (0..PER_THREAD).map(move |i| (format!("t{t}"), i)))
@@ -180,7 +180,7 @@ fn flush_persists_records_across_reopen() {
 
     let lm2 = LogManager::new(Arc::new(FileManager::new(tmp.path(), 4096).unwrap()), tmp.path().join("logfile")).unwrap();
     let got: Vec<_> = lm2
-        .iter()
+        .records()
         .unwrap()
         .map(|e| parse_entry(&e))
         .collect();
@@ -202,7 +202,7 @@ fn log_page_with(page_size: usize, records: &[Vec<u8>]) -> Page {
         boundary -= std::mem::size_of::<i32>() + record.len();
         page.set_bytes(boundary, record).unwrap();
     }
-    page.set_integer(0, i32::try_from(boundary).unwrap()).unwrap();
+    page.set_i32(0, i32::try_from(boundary).unwrap()).unwrap();
     page
 }
 
@@ -231,11 +231,11 @@ fn zeroed_last_page_is_treated_as_empty() {
     fm.append_page(&path).unwrap();
 
     let lm = LogManager::new(fm, &path).unwrap();
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     assert_eq!(got, old_records());
 
     lm.append(&mk_record("new", 4)).unwrap();
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     let mut exp = vec![("new".to_string(), 4)];
     exp.extend(old_records());
     assert_eq!(got, exp);
@@ -250,7 +250,7 @@ fn several_empty_pages_are_skipped_while_iterating() {
     fm.append_page(&path).unwrap();
 
     let lm = LogManager::new(fm, &path).unwrap();
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     assert_eq!(got, old_records());
 }
 
@@ -260,13 +260,13 @@ fn invalid_boundary_on_an_older_page_ends_iteration() {
     let path = tmp.path().join("logfile");
     let fm = Arc::new(FileManager::new(tmp.path(), 4096).unwrap());
     let mut broken = Page::with_size(4096);
-    broken.set_integer(0, -1).unwrap();
+    broken.set_i32(0, -1).unwrap();
     fm.write(&rimple::file::PageId::new(path.clone(), 0), &broken).unwrap();
     let valid = log_page_with(4096, &[mk_record("new", 1)]);
     fm.write(&rimple::file::PageId::new(path.clone(), 1), &valid).unwrap();
 
     let lm = LogManager::new(fm, &path).unwrap();
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     assert_eq!(got, vec![("new".to_string(), 1)]);
 }
 
@@ -276,11 +276,11 @@ fn invalid_boundary_on_the_current_page_is_an_error() {
     let path = tmp.path().join("logfile");
     let fm = Arc::new(FileManager::new(tmp.path(), 4096).unwrap());
     let mut broken = Page::with_size(4096);
-    broken.set_integer(0, 4097).unwrap();
+    broken.set_i32(0, 4097).unwrap();
     fm.write(&rimple::file::PageId::new(path.clone(), 0), &broken).unwrap();
 
     let lm = LogManager::new(fm, &path).unwrap();
-    assert!(lm.iter().is_err());
+    assert!(lm.records().is_err());
     assert!(lm.append(&mk_record("new", 1)).is_err());
 }
 
@@ -291,12 +291,12 @@ fn record_length_beyond_the_page_ends_iteration() {
     let fm = Arc::new(FileManager::new(tmp.path(), 4096).unwrap());
     let mut page = log_page_with(4096, &[mk_record("old", 1), mk_record("new", 2)]);
     // Corrupt the length prefix of the older record.
-    let newest = usize::try_from(page.get_integer(0).unwrap()).unwrap();
+    let newest = usize::try_from(page.get_i32(0).unwrap()).unwrap();
     let older = newest + std::mem::size_of::<i32>() + mk_record("new", 2).len();
-    page.set_integer(older, 100_000).unwrap();
+    page.set_i32(older, 100_000).unwrap();
     fm.write(&rimple::file::PageId::new(path.clone(), 0), &page).unwrap();
 
     let lm = LogManager::new(fm, &path).unwrap();
-    let got: Vec<_> = lm.iter().unwrap().map(|e| parse_entry(&e)).collect();
+    let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     assert_eq!(got, vec![("new".to_string(), 2)]);
 }

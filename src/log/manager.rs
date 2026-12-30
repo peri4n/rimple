@@ -21,7 +21,7 @@ use crate::{
 /// - **Append-only log**: Records are appended to the last page of the log file
 /// - **Buffered writes**: The current page is kept in memory and only written
 ///   to disk when it is full or when [`flush`](Self::flush) is called
-/// - **Reverse iteration**: [`iter`](Self::iter) returns the records newest first,
+/// - **Reverse iteration**: [`records`](Self::records) returns the records newest first,
 ///   which is the order rollback and recovery need. It flushes first, so it
 ///   also sees records that were only in memory
 /// - **Thread safety**: All mutable state lives behind an internal lock, so the
@@ -61,7 +61,7 @@ use crate::{
 /// log file  │ block 0 │ block 1 │ block 2 │  ◀── current page (also kept in memory)
 ///           └─────────┴─────────┴─────────┘
 /// append    ──────────────────────────────▶   new records go to the last block
-/// iter      ◀──────────────────────────────   newest record first
+/// records   ◀──────────────────────────────   newest record first
 /// ```
 ///
 /// # Log Sequence Numbers
@@ -88,7 +88,7 @@ use crate::{
 /// let lsn = log.append(b"second").unwrap();
 /// log.flush(lsn).unwrap();
 ///
-/// let records: Vec<Vec<u8>> = log.iter().unwrap().collect();
+/// let records: Vec<Vec<u8>> = log.records().unwrap().collect();
 /// assert_eq!(records, vec![b"second".to_vec(), b"first".to_vec()]);
 /// ```
 pub struct LogManager {
@@ -199,7 +199,7 @@ impl LogManager {
 
         let rec_pos = boundary - bytes_needed;
         state.log_page.set_bytes(rec_pos, record)?;
-        state.log_page.set_integer(0, rec_pos as i32)?;
+        state.log_page.set_offset(0, rec_pos)?;
         state.latest_lsn += 1;
         Ok(state.latest_lsn)
     }
@@ -243,7 +243,7 @@ impl LogManager {
     ///
     /// Returns an I/O error if the current log page cannot be written or
     /// read, or an error if the internal lock is poisoned.
-    pub fn iter(&self) -> anyhow::Result<LogIterator> {
+    pub fn records(&self) -> anyhow::Result<LogIterator> {
         let mut state = self.lock_state()?;
         if state.latest_lsn != state.latest_saved_lsn {
             self.flush_internal(&mut state)?;
@@ -288,7 +288,7 @@ const BOUNDARY_SIZE: usize = std::mem::size_of::<i32>();
 /// Creates an empty log page: all zeros except `boundary == page_size`.
 fn empty_log_page(page_size: usize) -> anyhow::Result<Page> {
     let mut page = Page::with_size(page_size);
-    page.set_integer(0, i32::try_from(page_size)?)?;
+    page.set_offset(0, page_size)?;
     Ok(page)
 }
 
@@ -303,12 +303,11 @@ fn empty_log_page(page_size: usize) -> anyhow::Result<Page> {
 /// Returns an error if the boundary is outside `BOUNDARY_SIZE..=page.len()`,
 /// which means the page is damaged.
 pub(crate) fn read_boundary(page: &Page) -> anyhow::Result<usize> {
-    let raw = page.get_integer(0)?;
-    if raw == 0 {
-        return Ok(page.len());
+    match page.get_offset(0)? {
+        0 => Ok(page.len()),
+        boundary if boundary < BOUNDARY_SIZE => {
+            Err(anyhow::anyhow!("Invalid log page boundary {boundary}"))
+        }
+        boundary => Ok(boundary),
     }
-    usize::try_from(raw)
-        .ok()
-        .filter(|boundary| (BOUNDARY_SIZE..=page.len()).contains(boundary))
-        .ok_or_else(|| anyhow::anyhow!("Invalid log page boundary {raw}"))
 }

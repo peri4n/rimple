@@ -1,6 +1,7 @@
 use crate::{
     file::{FileManager, Page, PageId},
-    log::manager::LogManager,
+    log::{Lsn, manager::LogManager},
+    tx::TxNum,
 };
 
 /// A buffer is a page of main memory that can hold the contents of a disk page.
@@ -17,12 +18,12 @@ pub struct Buffer {
     /// The identifier of the disk page currently stored in this buffer, if any.
     page_id: Option<PageId>,
 
-    /// The transaction number that last modified this buffer, or -1 if the
+    /// The transaction that last modified this buffer, or `None` if the
     /// buffer has not been modified since it was last written to disk.
-    txnum: i32,
+    modified_by: Option<TxNum>,
 
     /// The log sequence number (LSN) of the most recent log record that modified this buffer, if any.
-    lsn: i32,
+    lsn: Option<Lsn>,
 }
 
 impl Buffer {
@@ -30,8 +31,8 @@ impl Buffer {
         Self {
             page: Page::with_size(page_size),
             page_id: None,
-            txnum: -1,
-            lsn: -1,
+            modified_by: None,
+            lsn: None,
         }
     }
 
@@ -50,16 +51,26 @@ impl Buffer {
         self.page_id.as_ref()
     }
 
-    pub fn set_modified(&mut self, txnum: i32, lsn: i32) {
-        self.txnum = txnum;
-        if lsn >= 0 {
+    /// Marks the buffer as modified by the transaction.
+    ///
+    /// # Arguments
+    ///
+    /// * `tx_num` - The transaction that modified the buffer
+    /// * `lsn` - The LSN of the log record describing the modification, or
+    ///   `None` if the modification was not logged. `None` keeps the LSN of
+    ///   an earlier logged modification.
+    pub fn set_modified(&mut self, tx_num: TxNum, lsn: Option<Lsn>) {
+        self.modified_by = Some(tx_num);
+        if lsn.is_some() {
             self.lsn = lsn;
         }
     }
 
+    /// Returns the transaction that modified the buffer since it was last
+    /// written to disk, if any.
     #[must_use]
-    pub fn modifying_txn(&self) -> i32 {
-        self.txnum
+    pub fn modifying_txn(&self) -> Option<TxNum> {
+        self.modified_by
     }
 
     /// Writes the current contents back to disk if needed and loads the
@@ -82,20 +93,22 @@ impl Buffer {
 
     /// Writes the buffer to disk if it was modified.
     ///
-    /// The log is flushed up to the buffer's LSN first, so the log records
-    /// describing the modification are on disk before the page is
+    /// If a modification was logged, the log is flushed up to the buffer's LSN
+    /// first, so the log records describing it are on disk before the page is
     /// (write-ahead logging). Afterwards the buffer counts as unmodified.
     pub(super) fn flush(
         &mut self,
         file_manager: &FileManager,
         log_manager: &LogManager,
     ) -> anyhow::Result<()> {
-        if self.txnum >= 0
+        if self.modified_by.is_some()
             && let Some(page_id) = &self.page_id
         {
-            log_manager.flush(self.lsn as usize)?;
+            if let Some(lsn) = self.lsn {
+                log_manager.flush(lsn)?;
+            }
             file_manager.write(page_id, &self.page)?;
-            self.txnum = -1;
+            self.modified_by = None;
         }
 
         Ok(())

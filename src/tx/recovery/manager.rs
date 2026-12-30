@@ -3,19 +3,19 @@ use std::sync::Arc;
 
 use crate::{
     buffer::{buffer::Buffer, manager::BufferManager},
-    log::manager::LogManager,
-    tx::recovery::logrecord::LogRecord,
+    log::{Lsn, manager::LogManager},
+    tx::{TxNum, recovery::logrecord::LogRecord},
 };
 
 pub struct RecoveryManager {
     log_manager: Arc<LogManager>,
     buffer_manager: Arc<BufferManager>,
-    tx_num: i32,
+    tx_num: TxNum,
 }
 
 impl RecoveryManager {
     pub fn new(
-        tx_num: i32,
+        tx_num: TxNum,
         log_manager: Arc<LogManager>,
         buffer_manager: Arc<BufferManager>,
     ) -> Self {
@@ -62,7 +62,7 @@ impl RecoveryManager {
         buffer: &mut Buffer,
         offset: usize,
         _new_value: i32,
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<Lsn> {
         let old_value = buffer.contents().get_i32(offset)?;
         let page_id = buffer
             .page_id()
@@ -82,7 +82,7 @@ impl RecoveryManager {
         buffer: &mut Buffer,
         offset: usize,
         _new_value: &str,
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<Lsn> {
         let old_value = buffer.contents().get_string(offset)?;
         let page_id = buffer
             .page_id()

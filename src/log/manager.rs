@@ -7,7 +7,7 @@ use log::{debug, trace};
 
 use crate::{
     file::{FileManager, Page, PageId},
-    log::iterator::LogIterator,
+    log::{Lsn, iterator::LogIterator},
 };
 
 /// Manages the write-ahead log file.
@@ -105,11 +105,11 @@ struct LogState {
     /// The identifier of the page `log_page` belongs to.
     current_page: PageId,
 
-    /// The LSN of the most recently appended record.
-    latest_lsn: usize,
+    /// The LSN of the most recently appended record, or 0 before the first.
+    latest_lsn: Lsn,
 
     /// The value of `latest_lsn` when `log_page` was last written to disk.
-    latest_saved_lsn: usize,
+    latest_saved_lsn: Lsn,
 }
 
 impl LogManager {
@@ -162,8 +162,8 @@ impl LogManager {
             state: Mutex::new(LogState {
                 log_page,
                 current_page,
-                latest_lsn: 0,
-                latest_saved_lsn: 0,
+                latest_lsn: Lsn::new(0),
+                latest_saved_lsn: Lsn::new(0),
             }),
         })
     }
@@ -186,7 +186,7 @@ impl LogManager {
     /// Returns an I/O error if the current page is full and cannot be written,
     /// or if a new page cannot be appended to the log file. Also returns an
     /// error if the internal lock is poisoned.
-    pub fn append(&self, record: &[u8]) -> anyhow::Result<usize> {
+    pub fn append(&self, record: &[u8]) -> anyhow::Result<Lsn> {
         let mut state = self.lock_state()?;
         let mut boundary = read_boundary(&state.log_page)?;
 
@@ -203,7 +203,7 @@ impl LogManager {
         let rec_pos = boundary - bytes_needed;
         state.log_page.set_bytes(rec_pos, record)?;
         state.log_page.set_offset(0, rec_pos)?;
-        state.latest_lsn += 1;
+        state.latest_lsn = state.latest_lsn.next();
         Ok(state.latest_lsn)
     }
 
@@ -220,7 +220,7 @@ impl LogManager {
     ///
     /// Returns an I/O error if the log page cannot be written, or an error if
     /// the internal lock is poisoned.
-    pub fn flush(&self, lsn: usize) -> anyhow::Result<()> {
+    pub fn flush(&self, lsn: Lsn) -> anyhow::Result<()> {
         let mut state = self.lock_state()?;
         if lsn >= state.latest_saved_lsn {
             return self.flush_internal(&mut state);

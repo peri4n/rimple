@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rimple::file::{FileManager, Page};
-use rimple::log::manager::LogManager;
+use rimple::log::{Lsn, manager::LogManager};
 use tempfile::TempDir;
 
 fn temp_log_manager(page_size: usize) -> (LogManager, TempDir) {
@@ -87,12 +87,12 @@ fn iter_makes_unflushed_records_durable() {
 #[test]
 fn append_and_iter_single_page() {
     let (lm, _tmp) = temp_log_manager(4096);
-    let mut last_lsn = 0;
+    let mut last_lsn = Lsn::new(0);
     for i in 1..=5 {
         last_lsn = lm
             .append(&mk_record(&format!("rec{:03}", i), 1000 + i))
             .unwrap();
-        assert_eq!(last_lsn, i as usize);
+        assert_eq!(last_lsn, Lsn::new(u64::try_from(i).unwrap()));
     }
     lm.flush(last_lsn).unwrap();
 
@@ -110,7 +110,7 @@ fn append_across_pages_iterates_newest_page_first() {
     let (lm, _tmp) = temp_log_manager(128);
 
     // Each record ~18 bytes in page; 6 fit in 128 -> force 2 pages with 12 records
-    let mut last_lsn = 0;
+    let mut last_lsn = Lsn::new(0);
     for i in 1..=12 {
         last_lsn = lm
             .append(&mk_record(&format!("rec{:03}", i), 2000 + i))
@@ -145,15 +145,15 @@ fn concurrent_appends_get_unique_lsns_and_are_all_stored() {
         })
         .collect();
 
-    let mut lsns: Vec<usize> = handles
+    let mut lsns: Vec<Lsn> = handles
         .into_iter()
         .flat_map(|h| h.join().unwrap())
         .collect();
     lsns.sort_unstable();
-    let total = (THREADS * PER_THREAD) as usize;
-    assert_eq!(lsns, (1..=total).collect::<Vec<_>>());
+    let total = u64::try_from(THREADS * PER_THREAD).unwrap();
+    assert_eq!(lsns, (1..=total).map(Lsn::new).collect::<Vec<_>>());
 
-    lm.flush(total).unwrap();
+    lm.flush(Lsn::new(total)).unwrap();
     let mut got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     got.sort();
     let mut exp: Vec<_> = (0..THREADS)
@@ -166,7 +166,7 @@ fn concurrent_appends_get_unique_lsns_and_are_all_stored() {
 #[test]
 fn flush_persists_records_across_reopen() {
     let (lm, tmp) = temp_log_manager(4096);
-    let mut last_lsn = 0;
+    let mut last_lsn = Lsn::new(0);
     for i in 1..=3 {
         last_lsn = lm
             .append(&mk_record(&format!("rec{:03}", i), 3000 + i))
@@ -210,7 +210,7 @@ fn write_old_log(dir: &std::path::Path) -> std::path::PathBuf {
     for i in 1..=3 {
         lm.append(&mk_record("old", i)).unwrap();
     }
-    lm.flush(3).unwrap();
+    lm.flush(Lsn::new(3)).unwrap();
     path
 }
 

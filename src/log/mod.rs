@@ -5,4 +5,8 @@
 //! - Iterating over the log records in reverse order
 
 pub mod iterator;
+pub mod lsn;
 pub mod manager;
+
+#[doc(inline)]
+pub use self::lsn::Lsn;

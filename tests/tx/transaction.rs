@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::{Arc, atomic::AtomicI32},
+    sync::{Arc, atomic::AtomicU32},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use rimple::{
     file::{FileManager, Page, PageId},
     log::manager::LogManager,
     tx::{
-        concurrency::lock_table::LockTable, recovery::logrecord::LogRecord,
+        TxNum, concurrency::lock_table::LockTable, recovery::logrecord::LogRecord,
         transaction::Transaction,
     },
 };
@@ -24,8 +24,9 @@ struct Db {
     log_manager: Arc<LogManager>,
     buffer_manager: Arc<BufferManager>,
     lock_table: Arc<LockTable>,
-    next_tx_num: AtomicI32,
+    next_tx_num: AtomicU32,
     data_file: PathBuf,
+    log_file: PathBuf,
     _tmp: TempDir,
 }
 
@@ -35,8 +36,8 @@ impl Db {
     fn new(lock_wait: Duration) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let file_manager = Arc::new(FileManager::new(tmp.path(), PAGE_SIZE).unwrap());
-        let log_manager =
-            Arc::new(LogManager::new(Arc::clone(&file_manager), tmp.path().join("log")).unwrap());
+        let log_file = tmp.path().join("log");
+        let log_manager = Arc::new(LogManager::new(Arc::clone(&file_manager), &log_file).unwrap());
         let buffer_manager = Arc::new(BufferManager::new(
             Arc::clone(&file_manager),
             Arc::clone(&log_manager),
@@ -54,8 +55,9 @@ impl Db {
             log_manager,
             buffer_manager,
             lock_table: Arc::new(LockTable::with_max_wait(lock_wait)),
-            next_tx_num: AtomicI32::new(0),
+            next_tx_num: AtomicU32::new(0),
             data_file,
+            log_file,
             _tmp: tmp,
         }
     }
@@ -88,6 +90,17 @@ impl Db {
         let mut page = Page::with_size(PAGE_SIZE);
         self.file_manager.read(&self.page(), &mut page).unwrap();
         page.get_i32(0).unwrap()
+    }
+
+    /// Returns the log records that are on disk, newest first, by reading the
+    /// log file with a second log manager.
+    fn records_on_disk(&self) -> Vec<LogRecord> {
+        LogManager::new(Arc::clone(&self.file_manager), &self.log_file)
+            .unwrap()
+            .records()
+            .unwrap()
+            .map(|bytes| LogRecord::decode(&bytes).unwrap())
+            .collect()
     }
 }
 
@@ -253,25 +266,35 @@ fn transactions_log_their_operations() {
     db.begin().recover().unwrap();
 
     let set_string = |old_value: &str| LogRecord::SetString {
-        tx_num: 1,
+        tx_num: TxNum::new(1),
         page_id: page.clone(),
         offset: 20,
         old_value: old_value.to_string(),
     };
     let expected = vec![
-        LogRecord::Start { tx_num: 1 },
+        LogRecord::Start {
+            tx_num: TxNum::new(1),
+        },
         LogRecord::SetI32 {
-            tx_num: 1,
+            tx_num: TxNum::new(1),
             page_id: page.clone(),
             offset: 0,
             old_value: INITIAL_VALUE,
         },
         set_string(""),
         set_string("hi"),
-        LogRecord::Commit { tx_num: 1 },
-        LogRecord::Start { tx_num: 2 },
-        LogRecord::Rollback { tx_num: 2 },
-        LogRecord::Start { tx_num: 3 },
+        LogRecord::Commit {
+            tx_num: TxNum::new(1),
+        },
+        LogRecord::Start {
+            tx_num: TxNum::new(2),
+        },
+        LogRecord::Rollback {
+            tx_num: TxNum::new(2),
+        },
+        LogRecord::Start {
+            tx_num: TxNum::new(3),
+        },
         LogRecord::Checkpoint,
     ];
     let mut records: Vec<LogRecord> = db
@@ -282,4 +305,35 @@ fn transactions_log_their_operations() {
         .collect();
     records.reverse();
     assert_eq!(records, expected);
+}
+
+#[test]
+fn a_logged_change_reaches_the_log_before_the_page_reaches_the_disk() {
+    type Change = fn(&mut Transaction, &PageId) -> anyhow::Result<()>;
+    let changes: [(&str, Change); 2] = [
+        ("set_int", |tx, page| tx.set_int(page, 0, 42, true)),
+        ("set_string", |tx, page| tx.set_string(page, 20, "hi", true)),
+    ];
+
+    for (name, change) in changes {
+        let db = Db::new(LONG_WAIT);
+        let mut tx = db.begin();
+        tx.pin(&db.page()).unwrap();
+        change(&mut tx, &db.page()).unwrap();
+        assert!(
+            db.records_on_disk().is_empty(),
+            "{name}: log not flushed yet"
+        );
+
+        db.buffer_manager.flush_all(TxNum::new(1)).unwrap();
+
+        let records = db.records_on_disk();
+        assert!(
+            matches!(
+                records.first(),
+                Some(LogRecord::SetI32 { .. } | LogRecord::SetString { .. })
+            ),
+            "{name}: the change is the newest record on disk, got {records:?}"
+        );
+    }
 }

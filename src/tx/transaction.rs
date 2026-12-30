@@ -2,7 +2,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
 };
 
@@ -16,6 +16,7 @@ use crate::{
         bufferlist::BufferList,
         concurrency::{lock_table::LockTable, manager::ConcurrencyManager},
         recovery::manager::RecoveryManager,
+        tx_num::TxNum,
     },
 };
 
@@ -26,7 +27,7 @@ pub struct Transaction {
     buffer_manager: Arc<BufferManager>,
     recovery_manager: RecoveryManager,
     concurrency_manager: ConcurrencyManager,
-    tx_num: i32,
+    tx_num: TxNum,
     buffer_list: BufferList,
 }
 
@@ -42,10 +43,10 @@ impl Transaction {
         file_manager: Arc<FileManager>,
         log_manager: Arc<LogManager>,
         buffer_manager: Arc<BufferManager>,
-        next_tx_num: &AtomicI32,
+        next_tx_num: &AtomicU32,
         lock_table: Arc<LockTable>,
     ) -> Self {
-        let tx_num = next_tx_num.fetch_add(1, Ordering::Relaxed) + 1;
+        let tx_num = TxNum::new(next_tx_num.fetch_add(1, Ordering::Relaxed) + 1);
         let recovery_manager =
             RecoveryManager::new(tx_num, log_manager, Arc::clone(&buffer_manager));
         Self {
@@ -97,14 +98,11 @@ impl Transaction {
     ) -> anyhow::Result<()> {
         self.concurrency_manager.x_lock(page_id)?;
         let mut buffer = self.buffer(page_id)?.lock()?;
-        let mut lsn: i32 = -1;
-        if log {
-            lsn = self
-                .recovery_manager
-                .set_int(&mut buffer, offset, value)?
-                .try_into()
-                .unwrap();
-        }
+        let lsn = if log {
+            Some(self.recovery_manager.set_int(&mut buffer, offset, value)?)
+        } else {
+            None
+        };
         buffer.contents_mut().set_i32(offset, value)?;
         buffer.set_modified(self.tx_num, lsn);
 
@@ -126,14 +124,14 @@ impl Transaction {
     ) -> anyhow::Result<()> {
         self.concurrency_manager.x_lock(page_id)?;
         let mut buffer = self.buffer(page_id)?.lock()?;
-        let mut lsn: i32 = -1;
-        if log {
-            lsn = self
-                .recovery_manager
-                .set_string(&mut buffer, offset, value)?
-                .try_into()
-                .unwrap();
-        }
+        let lsn = if log {
+            Some(
+                self.recovery_manager
+                    .set_string(&mut buffer, offset, value)?,
+            )
+        } else {
+            None
+        };
         buffer.contents_mut().set_string(offset, value)?;
         buffer.set_modified(self.tx_num, lsn);
 

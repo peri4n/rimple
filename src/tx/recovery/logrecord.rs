@@ -7,7 +7,8 @@ use anyhow::{anyhow, bail};
 use crate::{
     buffer::manager::BufferManager,
     file::{Page, PageId, page::FIELD_SIZE},
-    log::manager::LogManager,
+    log::{Lsn, manager::LogManager},
+    tx::TxNum,
 };
 
 /// A record in the write-ahead log.
@@ -37,7 +38,7 @@ use crate::{
 ///
 /// `file` and a string `old_value` are stored as a 4-byte length followed by
 /// the UTF-8 bytes. All other fields are 4-byte big-endian integers;
-/// `block_no` and `offset` are unsigned.
+/// `tx_num`, `block_no` and `offset` are unsigned.
 ///
 /// Older checkpoint records also contain a `tx_num`. Decoding ignores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,18 +47,18 @@ pub enum LogRecord {
     Checkpoint,
 
     /// The transaction started.
-    Start { tx_num: i32 },
+    Start { tx_num: TxNum },
 
     /// The transaction committed.
-    Commit { tx_num: i32 },
+    Commit { tx_num: TxNum },
 
     /// The transaction rolled back.
-    Rollback { tx_num: i32 },
+    Rollback { tx_num: TxNum },
 
     /// The transaction is about to change the `i32` at `offset` in the page,
     /// which currently holds `old_value`.
     SetI32 {
-        tx_num: i32,
+        tx_num: TxNum,
         page_id: PageId,
         offset: usize,
         old_value: i32,
@@ -66,7 +67,7 @@ pub enum LogRecord {
     /// The transaction is about to change the string at `offset` in the page,
     /// which currently holds `old_value`.
     SetString {
-        tx_num: i32,
+        tx_num: TxNum,
         page_id: PageId,
         offset: usize,
         old_value: String,
@@ -100,16 +101,16 @@ impl LogRecord {
         let record = match reader.i32()? {
             op::CHECKPOINT => Self::Checkpoint,
             op::START => Self::Start {
-                tx_num: reader.i32()?,
+                tx_num: reader.tx_num()?,
             },
             op::COMMIT => Self::Commit {
-                tx_num: reader.i32()?,
+                tx_num: reader.tx_num()?,
             },
             op::ROLLBACK => Self::Rollback {
-                tx_num: reader.i32()?,
+                tx_num: reader.tx_num()?,
             },
             op::SET_I32 => {
-                let tx_num = reader.i32()?;
+                let tx_num = reader.tx_num()?;
                 let page_id = reader.page_id()?;
                 let offset = reader.usize()?;
                 let old_value = reader.i32()?;
@@ -121,7 +122,7 @@ impl LogRecord {
                 }
             }
             op::SET_STRING => {
-                let tx_num = reader.i32()?;
+                let tx_num = reader.tx_num()?;
                 let page_id = reader.page_id()?;
                 let offset = reader.usize()?;
                 let old_value = reader.string()?;
@@ -144,13 +145,13 @@ impl LogRecord {
     /// Returns an error if the page's path is not valid UTF-8, or if the block
     /// number or the offset is larger than `u32::MAX`.
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
-        use Field::{I32, Str, Usize};
+        use Field::{I32, Str, U32, Usize};
 
         match self {
             Self::Checkpoint => encode_fields(&[I32(op::CHECKPOINT)]),
-            Self::Start { tx_num } => encode_fields(&[I32(op::START), I32(*tx_num)]),
-            Self::Commit { tx_num } => encode_fields(&[I32(op::COMMIT), I32(*tx_num)]),
-            Self::Rollback { tx_num } => encode_fields(&[I32(op::ROLLBACK), I32(*tx_num)]),
+            Self::Start { tx_num } => encode_fields(&[I32(op::START), U32(tx_num.get())]),
+            Self::Commit { tx_num } => encode_fields(&[I32(op::COMMIT), U32(tx_num.get())]),
+            Self::Rollback { tx_num } => encode_fields(&[I32(op::ROLLBACK), U32(tx_num.get())]),
             Self::SetI32 {
                 tx_num,
                 page_id,
@@ -158,7 +159,7 @@ impl LogRecord {
                 old_value,
             } => encode_fields(&[
                 I32(op::SET_I32),
-                I32(*tx_num),
+                U32(tx_num.get()),
                 Str(file_name(page_id)?),
                 Usize(block_no(page_id)?),
                 Usize(*offset),
@@ -171,7 +172,7 @@ impl LogRecord {
                 old_value,
             } => encode_fields(&[
                 I32(op::SET_STRING),
-                I32(*tx_num),
+                U32(tx_num.get()),
                 Str(file_name(page_id)?),
                 Usize(block_no(page_id)?),
                 Usize(*offset),
@@ -189,7 +190,7 @@ impl LogRecord {
     /// # Errors
     ///
     /// Returns an error if the record cannot be encoded or appended.
-    pub(crate) fn write_to_log(&self, log_manager: &LogManager) -> anyhow::Result<usize> {
+    pub(crate) fn write_to_log(&self, log_manager: &LogManager) -> anyhow::Result<Lsn> {
         log_manager.append(&self.encode()?)
     }
 
@@ -211,7 +212,7 @@ impl LogRecord {
                 let pinned = buffer_manager.pin(page_id)?;
                 let mut buffer = pinned.lock()?;
                 buffer.contents_mut().set_i32(*offset, *old_value)?;
-                buffer.set_modified(*tx_num, -1);
+                buffer.set_modified(*tx_num, None);
             }
             Self::SetString {
                 tx_num,
@@ -222,7 +223,7 @@ impl LogRecord {
                 let pinned = buffer_manager.pin(page_id)?;
                 let mut buffer = pinned.lock()?;
                 buffer.contents_mut().set_string(*offset, old_value)?;
-                buffer.set_modified(*tx_num, -1);
+                buffer.set_modified(*tx_num, None);
             }
             Self::Checkpoint | Self::Start { .. } | Self::Commit { .. } | Self::Rollback { .. } => {
             }
@@ -234,6 +235,7 @@ impl LogRecord {
 /// A field of an encoded record.
 enum Field<'a> {
     I32(i32),
+    U32(u32),
     Usize(usize),
     Str(&'a str),
 }
@@ -241,7 +243,7 @@ enum Field<'a> {
 impl Field<'_> {
     fn size(&self) -> usize {
         match self {
-            Self::I32(_) | Self::Usize(_) => FIELD_SIZE,
+            Self::I32(_) | Self::U32(_) | Self::Usize(_) => FIELD_SIZE,
             Self::Str(value) => Page::max_length(value),
         }
     }
@@ -254,6 +256,7 @@ fn encode_fields(fields: &[Field<'_>]) -> anyhow::Result<Vec<u8>> {
     for field in fields {
         match field {
             Field::I32(value) => page.set_i32(pos, *value)?,
+            Field::U32(value) => page.set_u32(pos, *value)?,
             Field::Usize(value) => page.set_usize(pos, *value)?,
             Field::Str(value) => page.set_string(pos, value)?,
         }
@@ -291,6 +294,12 @@ impl Reader {
         let value = self.page.get_i32(self.pos)?;
         self.pos += FIELD_SIZE;
         Ok(value)
+    }
+
+    fn tx_num(&mut self) -> anyhow::Result<TxNum> {
+        let value = self.page.get_u32(self.pos)?;
+        self.pos += FIELD_SIZE;
+        Ok(TxNum::new(value))
     }
 
     fn usize(&mut self) -> anyhow::Result<usize> {

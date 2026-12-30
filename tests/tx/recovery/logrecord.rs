@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 use rimple::{
     file::{PageId, page::PageError},
-    tx::recovery::logrecord::LogRecord,
+    tx::{TxNum, recovery::logrecord::LogRecord},
 };
 
 /// A 4-byte big-endian signed field.
@@ -35,7 +35,7 @@ fn u32_max_as_usize() -> usize {
 
 fn set_i32(page_id: PageId, offset: usize) -> LogRecord {
     LogRecord::SetI32 {
-        tx_num: 1,
+        tx_num: TxNum::new(1),
         page_id,
         offset,
         old_value: 2,
@@ -46,22 +46,34 @@ fn set_i32(page_id: PageId, offset: usize) -> LogRecord {
 fn each_record_type_has_the_documented_layout() {
     let cases = [
         (LogRecord::Checkpoint, int(0)),
-        (LogRecord::Start { tx_num: 7 }, [int(1), int(7)].concat()),
-        (LogRecord::Commit { tx_num: 7 }, [int(2), int(7)].concat()),
         (
-            LogRecord::Rollback { tx_num: -7 },
-            [int(3), int(-7)].concat(),
+            LogRecord::Start {
+                tx_num: TxNum::new(7),
+            },
+            [int(1), unsigned(7)].concat(),
+        ),
+        (
+            LogRecord::Commit {
+                tx_num: TxNum::new(7),
+            },
+            [int(2), unsigned(7)].concat(),
+        ),
+        (
+            LogRecord::Rollback {
+                tx_num: TxNum::new(u32::MAX),
+            },
+            [int(3), unsigned(u32::MAX)].concat(),
         ),
         (
             LogRecord::SetI32 {
-                tx_num: 7,
+                tx_num: TxNum::new(7),
                 page_id: page("data.tbl", 3),
                 offset: 80,
                 old_value: -42,
             },
             [
                 int(4),
-                int(7),
+                unsigned(7),
                 string("data.tbl"),
                 unsigned(3),
                 unsigned(80),
@@ -71,14 +83,14 @@ fn each_record_type_has_the_documented_layout() {
         ),
         (
             LogRecord::SetString {
-                tx_num: 7,
+                tx_num: TxNum::new(7),
                 page_id: page("data.tbl", 3),
                 offset: 80,
                 old_value: "héllo".to_string(),
             },
             [
                 int(5),
-                int(7),
+                unsigned(7),
                 string("data.tbl"),
                 unsigned(3),
                 unsigned(80),
@@ -114,10 +126,12 @@ fn unknown_op_code_is_an_error() {
 #[test]
 fn every_truncated_record_is_an_error() {
     let records = [
-        LogRecord::Start { tx_num: 1 },
+        LogRecord::Start {
+            tx_num: TxNum::new(1),
+        },
         set_i32(page("data.tbl", 3), 80),
         LogRecord::SetString {
-            tx_num: 1,
+            tx_num: TxNum::new(1),
             page_id: page("data.tbl", 3),
             offset: 80,
             old_value: "hello".to_string(),
@@ -179,6 +193,10 @@ fn path_that_is_not_utf8_cannot_be_encoded() {
     assert!(record.encode().is_err());
 }
 
+fn any_tx_num() -> impl Strategy<Value = TxNum> {
+    any::<u32>().prop_map(TxNum::new)
+}
+
 fn any_page_id() -> impl Strategy<Value = PageId> {
     (any::<String>(), 0..=u64::from(u32::MAX))
         .prop_map(|(file, block_no)| PageId::new(file.into(), block_no))
@@ -191,10 +209,10 @@ fn any_offset() -> impl Strategy<Value = usize> {
 fn any_log_record() -> impl Strategy<Value = LogRecord> {
     prop_oneof![
         Just(LogRecord::Checkpoint),
-        any::<i32>().prop_map(|tx_num| LogRecord::Start { tx_num }),
-        any::<i32>().prop_map(|tx_num| LogRecord::Commit { tx_num }),
-        any::<i32>().prop_map(|tx_num| LogRecord::Rollback { tx_num }),
-        (any::<i32>(), any_page_id(), any_offset(), any::<i32>()).prop_map(
+        any_tx_num().prop_map(|tx_num| LogRecord::Start { tx_num }),
+        any_tx_num().prop_map(|tx_num| LogRecord::Commit { tx_num }),
+        any_tx_num().prop_map(|tx_num| LogRecord::Rollback { tx_num }),
+        (any_tx_num(), any_page_id(), any_offset(), any::<i32>()).prop_map(
             |(tx_num, page_id, offset, old_value)| LogRecord::SetI32 {
                 tx_num,
                 page_id,
@@ -202,7 +220,7 @@ fn any_log_record() -> impl Strategy<Value = LogRecord> {
                 old_value,
             }
         ),
-        (any::<i32>(), any_page_id(), any_offset(), any::<String>()).prop_map(
+        (any_tx_num(), any_page_id(), any_offset(), any::<String>()).prop_map(
             |(tx_num, page_id, offset, old_value)| LogRecord::SetString {
                 tx_num,
                 page_id,

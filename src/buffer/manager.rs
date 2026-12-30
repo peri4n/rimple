@@ -10,6 +10,7 @@ use crate::{
     buffer::buffer::Buffer,
     file::{FileManager, PageId},
     log::manager::LogManager,
+    tx::TxNum,
 };
 
 #[derive(thiserror::Error, Debug)]
@@ -170,10 +171,10 @@ impl BufferManager {
     ///
     /// Returns an I/O error if a buffer cannot be written, or an error if a
     /// lock is poisoned.
-    pub fn flush_all(&self, txn: i32) -> anyhow::Result<()> {
+    pub fn flush_all(&self, tx_num: TxNum) -> anyhow::Result<()> {
         for buffer in &self.buffers {
             let mut buffer = lock(buffer)?;
-            if buffer.modifying_txn() == txn {
+            if buffer.modifying_txn() == Some(tx_num) {
                 buffer.flush(&self.file_manager, &self.log_manager)?;
             }
         }

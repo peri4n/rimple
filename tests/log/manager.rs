@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
+use proptest::{collection::vec, prelude::*, sample::Index};
 use rimple::file::{FileManager, Page};
-use rimple::log::{Lsn, manager::LogManager};
+use rimple::log::{
+    Lsn,
+    manager::{LogError, LogManager},
+};
 use tempfile::TempDir;
 
 fn temp_log_manager(page_size: usize) -> (LogManager, TempDir) {
@@ -187,6 +191,25 @@ fn flush_persists_records_across_reopen() {
     assert_eq!(got, exp);
 }
 
+#[test]
+fn largest_record_that_fits_is_accepted_and_one_byte_more_is_rejected() {
+    // 64 bytes minus the boundary and the record's length prefix.
+    let max = 64 - 8;
+    let (lm, _tmp) = temp_log_manager(64);
+
+    let err = lm.append(&vec![1; max + 1]).unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<LogError>(),
+        Some(&LogError::RecordTooLarge { size: 57, max: 56 })
+    ));
+    lm.append(&vec![2; max]).unwrap();
+
+    assert_eq!(
+        lm.records().unwrap().collect::<Vec<_>>(),
+        vec![vec![2; max]]
+    );
+}
+
 // --- damaged or incomplete log pages ----------------------------------------
 
 /// Builds a log page that holds the given records, newest last, the way
@@ -326,4 +349,121 @@ fn iteration_stays_ended_after_a_damaged_page() {
     // returned on later calls either.
     assert!(records.next().is_none());
     assert!(records.next().is_none());
+}
+
+// --- properties ---------------------------------------------------------------
+
+/// Bytes a log page needs besides a record: the boundary and the record's
+/// length prefix.
+const OVERHEAD: usize = 2 * std::mem::size_of::<i32>();
+
+/// A page size and records that each fit on an empty log page of that size.
+fn page_size_and_records(max_records: usize) -> impl Strategy<Value = (usize, Vec<Vec<u8>>)> {
+    (OVERHEAD..=128usize).prop_flat_map(move |page_size| {
+        let record = vec(any::<u8>(), 0..=page_size - OVERHEAD);
+        (Just(page_size), vec(record, 0..=max_records))
+    })
+}
+
+fn reopen(tmp: &TempDir, page_size: usize) -> LogManager {
+    LogManager::new(
+        Arc::new(FileManager::new(tmp.path(), page_size).unwrap()),
+        tmp.path().join("logfile"),
+    )
+    .unwrap()
+}
+
+fn newest_first(records: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    records.iter().rev().cloned().collect()
+}
+
+/// Lays out records on log pages the way `LogManager` does: newest last,
+/// starting a new page when the next record does not fit.
+fn log_file_with(page_size: usize, records: &[Vec<u8>]) -> Vec<u8> {
+    let mut pages: Vec<Vec<Vec<u8>>> = vec![vec![]];
+    let mut free = page_size - std::mem::size_of::<i32>();
+    for record in records {
+        let needed = std::mem::size_of::<i32>() + record.len();
+        if needed > free {
+            pages.push(vec![]);
+            free = page_size - std::mem::size_of::<i32>();
+        }
+        free -= needed;
+        pages.last_mut().unwrap().push(record.clone());
+    }
+    pages
+        .iter()
+        .flat_map(|records| log_page_with(page_size, records).content().to_vec())
+        .collect()
+}
+
+proptest! {
+    // Every new log page is synced to disk, so keep the number of cases low.
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn records_returns_every_appended_record_newest_first(
+        (page_size, records) in page_size_and_records(12),
+        reopen_at in any::<Index>(),
+    ) {
+        let (lm, tmp) = temp_log_manager(page_size);
+        let (before, after) = records.split_at(reopen_at.index(records.len() + 1));
+
+        let lsns: Vec<_> = before.iter().map(|record| lm.append(record).unwrap()).collect();
+        prop_assert!(lsns.is_sorted_by(|a, b| a < b), "{lsns:?}");
+        prop_assert_eq!(lm.records().unwrap().collect::<Vec<_>>(), newest_first(before));
+        drop(lm);
+
+        let lm = reopen(&tmp, page_size);
+        let lsns: Vec<_> = after.iter().map(|record| lm.append(record).unwrap()).collect();
+        prop_assert!(lsns.is_sorted_by(|a, b| a < b), "{lsns:?}");
+        prop_assert_eq!(lm.records().unwrap().collect::<Vec<_>>(), newest_first(&records));
+    }
+
+    #[test]
+    fn records_too_large_for_a_page_are_rejected_without_changing_the_log(
+        (page_size, records) in page_size_and_records(4),
+        excess in 1usize..=16,
+    ) {
+        let (lm, _tmp) = temp_log_manager(page_size);
+        for record in &records {
+            lm.append(record).unwrap();
+        }
+
+        let size = page_size - OVERHEAD + excess;
+        let err = lm.append(&vec![0xAB; size]).unwrap_err();
+        prop_assert!(
+            matches!(
+                err.downcast_ref::<LogError>(),
+                Some(&LogError::RecordTooLarge { size: s, max }) if s == size && max == page_size - OVERHEAD
+            ),
+            "unexpected {err:?}"
+        );
+
+        lm.append(&[]).unwrap();
+        let expected = [records.clone(), vec![vec![]]].concat();
+        prop_assert_eq!(lm.records().unwrap().collect::<Vec<_>>(), newest_first(&expected));
+    }
+}
+
+proptest! {
+    #[test]
+    fn reading_a_damaged_log_never_panics(
+        (page_size, records) in page_size_and_records(12),
+        damage in vec((any::<Index>(), any::<u8>()), 0..8),
+    ) {
+        let mut file = log_file_with(page_size, &records);
+        for (index, byte) in &damage {
+            let position = index.index(file.len());
+            file[position] = *byte;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("logfile"), &file).unwrap();
+
+        if let Ok(records) = reopen(&tmp, page_size).records() {
+            // Every record takes at least its 4-byte length prefix.
+            let max_records = file.len() / 4;
+            prop_assert!(records.take(max_records + 1).count() <= max_records);
+        }
+    }
 }

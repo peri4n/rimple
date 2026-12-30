@@ -10,6 +10,19 @@ use crate::{
     log::{Lsn, iterator::LogIterator},
 };
 
+/// Errors returned by the [`LogManager`].
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    /// The record does not fit on an empty log page.
+    #[error("Log record of {size} bytes is too large (maximum {max})")]
+    RecordTooLarge {
+        /// The size of the rejected record.
+        size: usize,
+        /// The largest record that fits on a log page.
+        max: usize,
+    },
+}
+
 /// Manages the write-ahead log file.
 ///
 /// The `LogManager` appends log records to a single log file and hands out
@@ -183,10 +196,24 @@ impl LogManager {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error if the current page is full and cannot be written,
-    /// or if a new page cannot be appended to the log file. Also returns an
-    /// error if the internal lock is poisoned.
+    /// Returns [`LogError::RecordTooLarge`] if the record does not fit on an
+    /// empty log page; the log is left unchanged. Returns an I/O error if the
+    /// current page is full and cannot be written, or if a new page cannot be
+    /// appended to the log file. Also returns an error if the internal lock is
+    /// poisoned.
     pub fn append(&self, record: &[u8]) -> anyhow::Result<Lsn> {
+        let max = self
+            .file_manager
+            .page_size()
+            .saturating_sub(BOUNDARY_SIZE + std::mem::size_of::<i32>());
+        if record.len() > max {
+            return Err(LogError::RecordTooLarge {
+                size: record.len(),
+                max,
+            }
+            .into());
+        }
+
         let mut state = self.lock_state()?;
         let mut boundary = read_boundary(&state.log_page)?;
 

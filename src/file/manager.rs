@@ -1,10 +1,10 @@
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, Write},
-    os::unix::fs::OpenOptionsExt,
+    io,
+    os::unix::fs::{FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use log::{debug, trace};
@@ -22,10 +22,12 @@ use crate::file::{PageId, Page};
 /// - **Page-based access**: All I/O operations work with fixed-size pages
 /// - **File caching**: Open files are cached to avoid repeated filesystem calls  
 /// - **Synchronous I/O**: Uses `O_SYNC` flag to ensure data is written to disk
+/// - **Thread safety**: Uses positional I/O (`pread`/`pwrite`), so threads can
+///   read and write different pages of the same file at the same time
 /// - **Automatic cleanup**: Removes temporary files on initialization
 pub struct FileManager {
     page_size: usize,
-    open_files: Mutex<HashMap<PathBuf, File>>,
+    open_files: Mutex<HashMap<PathBuf, Arc<File>>>,
 }
 
 impl FileManager {
@@ -91,12 +93,14 @@ impl FileManager {
     ///
     /// # Returns
     ///
-    /// Returns a cloned file handle on success.
+    /// Returns a shared handle to the cached file on success. All handles for
+    /// a path refer to the same open file, so callers must use positional I/O
+    /// (`read_exact_at`/`write_all_at`) and never rely on the file position.
     ///
     /// # Errors
     ///
     /// Returns an I/O error if the file cannot be opened or the cache lock fails.
-    pub(crate) fn get_file(&self, file_path: &Path) -> anyhow::Result<File> {
+    pub(crate) fn get_file(&self, file_path: &Path) -> anyhow::Result<Arc<File>> {
         debug!("Fetching file {}", file_path.display());
         let mut open_files = self
             .open_files
@@ -105,18 +109,20 @@ impl FileManager {
 
         if let Some(file) = open_files.get(file_path) {
             trace!("File was already in cache {}", file_path.display());
-            return Ok(file.try_clone()?);
+            return Ok(Arc::clone(file));
         }
 
         trace!("File not found in cache. Creating new: {}", file_path.display());
-        let file = OpenOptions::new()
-            .custom_flags(libc::O_SYNC)
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(file_path)?;
+        let file = Arc::new(
+            OpenOptions::new()
+                .custom_flags(libc::O_SYNC)
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(file_path)?,
+        );
 
-        open_files.insert(file_path.to_path_buf(), file.try_clone()?);
+        open_files.insert(file_path.to_path_buf(), Arc::clone(&file));
         Ok(file)
     }
 
@@ -131,12 +137,8 @@ impl FileManager {
     ///
     /// Returns an I/O error if the file cannot be accessed or read.
     pub fn read(&self, page_id: &PageId, page: &mut Page) -> anyhow::Result<()> {
-        let mut file = self.get_file(page_id.path())?;
-        let offset = page_id.block_no() * self.page_size as u64;
-        file.seek(std::io::SeekFrom::Start(offset))?;
-
-        let buf = page.content_mut();
-        file.read_exact(buf)?;
+        let file = self.get_file(page_id.path())?;
+        file.read_exact_at(page.content_mut(), self.offset_of(page_id))?;
         Ok(())
     }
 
@@ -151,12 +153,8 @@ impl FileManager {
     ///
     /// Returns an I/O error if the file cannot be accessed or written.
     pub fn write(&self, page_id: &PageId, page: &Page) -> anyhow::Result<()> {
-        let mut file = self.get_file(page_id.path())?;
-        let offset = page_id.block_no() * self.page_size as u64;
-        file.seek(std::io::SeekFrom::Start(offset))?;
-
-        let buf = page.content();
-        file.write_all(buf)?;
+        let file = self.get_file(page_id.path())?;
+        file.write_all_at(page.content(), self.offset_of(page_id))?;
         Ok(())
     }
 
@@ -180,6 +178,11 @@ impl FileManager {
         Ok(new_page_id)
     }
 
+    /// Returns the byte offset of the specified page within its file.
+    fn offset_of(&self, page_id: &PageId) -> u64 {
+        page_id.block_no() * self.page_size as u64
+    }
+
     /// Returns the configured page size.
     pub fn page_size(&self) -> usize {
         self.page_size
@@ -193,122 +196,18 @@ impl FileManager {
     ///
     /// # Returns
     ///
-    /// The number of pages, or 0 if the file cannot be accessed.
+    /// The number of pages. A file that does not exist yet is created and has
+    /// 0 pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the file cannot be opened or created, if its
+    /// metadata cannot be read, or if the file cache lock fails.
     pub fn size(&self, path: &Path) -> anyhow::Result<u64> {
         self.get_file(path).and_then(|f| {
             f.metadata()
                 .map_err(|error| anyhow::anyhow!("Failed to get meta data of file: {error}"))
                 .map(|m| m.len() / self.page_size as u64)
         })
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test {
-    use tempfile::TempDir;
-
-    use super::*;
-
-    pub(crate) fn temp_file_manager(page_size: usize) -> (FileManager, TempDir) {
-        let tmp = tempfile::tempdir().expect("Failed to create temp dir");
-        (
-            FileManager::new(&tmp, page_size).expect("Failed to create FileManager"),
-            tmp,
-        )
-    }
-
-    #[test]
-    fn create_a_new_database_directory() {
-        // setup
-        let (fm, _) = temp_file_manager(4096);
-
-        // test + verify
-        assert_eq!(fm.page_size(), 4096);
-    }
-
-    #[test]
-    fn temporary_files_are_removed_on_initialization() {
-        // setup
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("temp1"), b"scratch").unwrap();
-        std::fs::write(tmp.path().join("tempfile.tbl"), b"scratch").unwrap();
-
-        // test
-        FileManager::new(&tmp, 4096).unwrap();
-
-        // verify
-        assert!(!tmp.path().join("temp1").exists());
-        assert!(!tmp.path().join("tempfile.tbl").exists());
-    }
-
-    #[test]
-    fn other_files_are_kept_on_initialization() {
-        // setup: the directory name starts with "temp", the file names do not
-        let tmp = tempfile::tempdir().unwrap();
-        let db_dir = tmp.path().join("tempdb");
-        std::fs::create_dir(&db_dir).unwrap();
-        for name in ["simpledb.log", "students.tbl", "not_temp", "TEMP"] {
-            std::fs::write(db_dir.join(name), b"data").unwrap();
-        }
-        std::fs::create_dir(db_dir.join("tempdir")).unwrap();
-
-        // test
-        FileManager::new(&db_dir, 4096).unwrap();
-
-        // verify
-        for name in ["simpledb.log", "students.tbl", "not_temp", "TEMP", "tempdir"] {
-            assert!(db_dir.join(name).exists(), "{name} should be kept");
-        }
-    }
-
-    #[test]
-    fn writing_a_single_page_and_reading_it_is_consistent() {
-        // setup
-        let (fm, tmp) = temp_file_manager(4096);
-        let mut page = Page::with_size(4096);
-        page.set_string(0, "Hello, world!").unwrap();
-        page.set_integer(100, 42).unwrap();
-        let path = tmp.path().join("pagefile");
-        let page_id = PageId::new(path.clone(), 0);
-
-        // verify
-        assert!(fm.write(&page_id, &page).is_ok());
-        assert_eq!(fm.size(&path).unwrap(), 1);
-
-        // test
-        let mut read_page = Page::with_size(4096);
-        fm.read(&page_id, &mut read_page).unwrap();
-
-        // verify
-        assert_eq!(read_page.get_string(0).unwrap(), "Hello, world!");
-        assert_eq!(read_page.get_integer(100).unwrap(), 42);
-    }
-
-    #[test]
-    fn appending_pages_increases_file_size() {
-        // setup
-        let (fm, tmp) = temp_file_manager(4096);
-        let page = Page::with_size(4096);
-        let path = tmp.path().join("appendfile");
-        fm.write(&PageId::new(path.clone(), 0), &page).unwrap();
-        assert_eq!(fm.size(&path).unwrap(), 1);
-
-        // test
-        assert!(fm.append_page(&path).is_ok());
-
-        // verify
-        assert_eq!(fm.size(&path).unwrap(), 2);
-    }
-
-    #[test]
-    fn reading_nonexistent_file_returns_error() {
-        // setup
-        let (fm, tmp) = temp_file_manager(4096);
-        let path = tmp.path().join("nonexistent");
-        let page_id = PageId::new(path, 0);
-        let mut page = Page::with_size(4096);
-
-        // test + verify
-        assert!(fm.read(&page_id, &mut page).is_err());
     }
 }

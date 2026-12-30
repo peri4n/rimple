@@ -1,0 +1,18 @@
+use rimple::db::SimpleDB;
+
+fn new_test_db(page_size: usize) -> (tempfile::TempDir, SimpleDB) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = SimpleDB::new(tmp.path(), page_size).unwrap_or_else(|e| {
+        panic!(
+            "Failed to create test database in {} because {}",
+            tmp.path().display(),
+            e
+        )
+    });
+    (tmp, db)
+}
+
+#[test]
+fn create_a_new_database() {
+    let (_tmp, _db) = new_test_db(4096);
+}

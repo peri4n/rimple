@@ -4,11 +4,7 @@ use std::sync::Arc;
 use crate::{
     buffer::{buffer::Buffer, manager::BufferManager},
     log::manager::LogManager,
-    tx::recovery::logrecord::{
-        TxOp, UndoContext, checkpoint_record::CheckpointRecord, commit_record::CommitRecord,
-        from_page, rollback_record::RollbackRecord, set_i32_record::SetI32Record,
-        set_string_record::SetStringRecord, start_record::StartRecord,
-    },
+    tx::recovery::logrecord::LogRecord,
 };
 
 pub struct RecoveryManager {
@@ -23,7 +19,9 @@ impl RecoveryManager {
         log_manager: Arc<LogManager>,
         buffer_manager: Arc<BufferManager>,
     ) -> Self {
-        StartRecord::write_to_log(&log_manager, tx_num).unwrap();
+        LogRecord::Start { tx_num }
+            .write_to_log(&log_manager)
+            .unwrap();
         RecoveryManager {
             log_manager,
             buffer_manager,
@@ -33,21 +31,29 @@ impl RecoveryManager {
 
     pub fn commit(&mut self) -> anyhow::Result<()> {
         self.buffer_manager.flush_all(self.tx_num)?;
-        let lsn = CommitRecord::write_to_log(&self.log_manager, self.tx_num)?;
+        let lsn = LogRecord::Commit {
+            tx_num: self.tx_num,
+        }
+        .write_to_log(&self.log_manager)?;
         self.log_manager.flush(lsn)
     }
 
     pub fn rollback(&mut self) -> anyhow::Result<()> {
         self.do_rollback()?;
         self.buffer_manager.flush_all(self.tx_num)?;
-        let lsn = RollbackRecord::write_to_log(&self.log_manager, self.tx_num)?;
+        let lsn = LogRecord::Rollback {
+            tx_num: self.tx_num,
+        }
+        .write_to_log(&self.log_manager)?;
         self.log_manager.flush(lsn)
     }
 
     pub fn recover(&mut self) -> anyhow::Result<()> {
         self.do_recover()?;
         self.buffer_manager.flush_all(self.tx_num)?;
-        let lsn = CheckpointRecord::write_to_log(&self.log_manager, self.tx_num).unwrap();
+        let lsn = LogRecord::Checkpoint
+            .write_to_log(&self.log_manager)
+            .unwrap();
         self.log_manager.flush(lsn)
     }
 
@@ -57,11 +63,18 @@ impl RecoveryManager {
         offset: usize,
         _new_value: i32,
     ) -> anyhow::Result<usize> {
-        let old_val = buffer.contents().get_i32(offset)?;
+        let old_value = buffer.contents().get_i32(offset)?;
         let page_id = buffer
             .page_id()
-            .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
-        SetI32Record::write_to_log(&self.log_manager, self.tx_num, page_id, offset, old_val)
+            .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?
+            .clone();
+        LogRecord::SetI32 {
+            tx_num: self.tx_num,
+            page_id,
+            offset,
+            old_value,
+        }
+        .write_to_log(&self.log_manager)
     }
 
     pub fn set_string(
@@ -70,41 +83,46 @@ impl RecoveryManager {
         offset: usize,
         _new_value: &str,
     ) -> anyhow::Result<usize> {
-        let old_val = buffer.contents().get_string(offset)?;
+        let old_value = buffer.contents().get_string(offset)?;
         let page_id = buffer
             .page_id()
-            .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
-        SetStringRecord::write_to_log(&self.log_manager, self.tx_num, page_id, offset, &old_val)
+            .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?
+            .clone();
+        LogRecord::SetString {
+            tx_num: self.tx_num,
+            page_id,
+            offset,
+            old_value,
+        }
+        .write_to_log(&self.log_manager)
     }
 
     fn do_rollback(&mut self) -> anyhow::Result<()> {
-        let mut ctx = UndoContext {
-            buffer_manager: self.buffer_manager.clone(),
-        };
         for entry in self.log_manager.records()? {
-            let log_record = from_page(&entry)?;
-            if log_record.op() == TxOp::Start {
+            let record = LogRecord::decode(&entry)?;
+            if matches!(record, LogRecord::Start { .. }) {
                 return Ok(());
             }
 
-            log_record.undo(&mut ctx)?;
+            record.undo(&self.buffer_manager)?;
         }
         Ok(())
     }
 
     fn do_recover(&mut self) -> anyhow::Result<()> {
         let mut finished_txs = vec![];
-        let mut ctx = UndoContext {
-            buffer_manager: self.buffer_manager.clone(),
-        };
         for entry in self.log_manager.records().unwrap() {
-            let log_record = from_page(&entry).unwrap();
-            match log_record.op() {
-                TxOp::Checkpoint => return Ok(()),
-                TxOp::Commit | TxOp::Rollback => finished_txs.push(log_record.tx_num()),
-                TxOp::Start | TxOp::SetI32 | TxOp::SetString => {
-                    if !finished_txs.contains(&log_record.tx_num()) {
-                        log_record.undo(&mut ctx)?;
+            let record = LogRecord::decode(&entry).unwrap();
+            match &record {
+                LogRecord::Checkpoint => return Ok(()),
+                LogRecord::Commit { tx_num } | LogRecord::Rollback { tx_num } => {
+                    finished_txs.push(*tx_num);
+                }
+                LogRecord::Start { tx_num }
+                | LogRecord::SetI32 { tx_num, .. }
+                | LogRecord::SetString { tx_num, .. } => {
+                    if !finished_txs.contains(tx_num) {
+                        record.undo(&self.buffer_manager)?;
                     }
                 }
             }

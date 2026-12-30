@@ -103,7 +103,7 @@ const MAX_STORED_USIZE: usize = u32::MAX as usize;
 
 /// Size in bytes of a 4-byte field: `i32` and `usize` values, positions and
 /// the length prefix of byte arrays and strings.
-const FIELD_SIZE: usize = std::mem::size_of::<u32>();
+pub(crate) const FIELD_SIZE: usize = std::mem::size_of::<u32>();
 
 #[derive(Debug)]
 pub struct Page {

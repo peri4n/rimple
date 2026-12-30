@@ -8,7 +8,10 @@ use rimple::{
     buffer::manager::BufferManager,
     file::{FileManager, Page, PageId},
     log::manager::LogManager,
-    tx::{concurrency::lock_table::LockTable, transaction::Transaction},
+    tx::{
+        concurrency::lock_table::LockTable, recovery::logrecord::LogRecord,
+        transaction::Transaction,
+    },
 };
 use tempfile::TempDir;
 
@@ -138,6 +141,38 @@ fn rollback_restores_the_old_value_and_unpins_all_buffers() {
 }
 
 #[test]
+fn rollback_restores_old_strings() {
+    let db = Db::new(LONG_WAIT);
+    let mut tx = db.begin();
+    tx.pin(&db.page()).unwrap();
+    tx.set_string(&db.page(), 20, "hi", true).unwrap();
+    tx.set_string(&db.page(), 20, "hello", true).unwrap();
+
+    tx.rollback().unwrap();
+
+    let mut page = Page::with_size(PAGE_SIZE);
+    db.file_manager.read(&db.page(), &mut page).unwrap();
+    assert_eq!(page.get_string(20).unwrap(), "");
+}
+
+#[test]
+fn rollback_does_not_undo_earlier_committed_transactions() {
+    let db = Db::new(LONG_WAIT);
+    let mut committed = db.begin();
+    committed.pin(&db.page_at(1)).unwrap();
+    committed.set_int(&db.page_at(1), 0, 11, true).unwrap();
+    committed.commit().unwrap();
+
+    let mut rolled_back = db.begin();
+    rolled_back.pin(&db.page()).unwrap();
+    rolled_back.set_int(&db.page(), 0, 22, true).unwrap();
+    rolled_back.rollback().unwrap();
+
+    assert_eq!(db.value_in_buffer_pool(1), 11);
+    assert_eq!(db.value_in_buffer_pool(0), INITIAL_VALUE);
+}
+
+#[test]
 fn a_page_written_by_one_transaction_is_locked_for_others_until_rollback() {
     let db = Db::new(Duration::from_millis(50));
     let mut first = db.begin();
@@ -202,4 +237,49 @@ fn recover_stops_at_the_last_checkpoint() {
     db.begin().recover().unwrap();
 
     assert_eq!(db.value_in_buffer_pool(1), 99);
+}
+
+#[test]
+fn transactions_log_their_operations() {
+    let db = Db::new(LONG_WAIT);
+    let page = db.page();
+    let mut tx = db.begin();
+    tx.pin(&page).unwrap();
+    tx.set_int(&page, 0, 42, true).unwrap();
+    tx.set_string(&page, 20, "hi", true).unwrap();
+    tx.set_string(&page, 20, "hello", true).unwrap();
+    tx.commit().unwrap();
+    db.begin().rollback().unwrap();
+    db.begin().recover().unwrap();
+
+    let set_string = |old_value: &str| LogRecord::SetString {
+        tx_num: 1,
+        page_id: page.clone(),
+        offset: 20,
+        old_value: old_value.to_string(),
+    };
+    let expected = vec![
+        LogRecord::Start { tx_num: 1 },
+        LogRecord::SetI32 {
+            tx_num: 1,
+            page_id: page.clone(),
+            offset: 0,
+            old_value: INITIAL_VALUE,
+        },
+        set_string(""),
+        set_string("hi"),
+        LogRecord::Commit { tx_num: 1 },
+        LogRecord::Start { tx_num: 2 },
+        LogRecord::Rollback { tx_num: 2 },
+        LogRecord::Start { tx_num: 3 },
+        LogRecord::Checkpoint,
+    ];
+    let mut records: Vec<LogRecord> = db
+        .log_manager
+        .records()
+        .unwrap()
+        .map(|bytes| LogRecord::decode(&bytes).unwrap())
+        .collect();
+    records.reverse();
+    assert_eq!(records, expected);
 }

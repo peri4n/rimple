@@ -25,3 +25,6 @@ target
 
 # the db itself
 mydb/
+
+# Failure seeds from proptest; real findings become example tests instead
+proptest-regressions/

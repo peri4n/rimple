@@ -1,7 +1,7 @@
 use std::mem;
 
 use crate::{
-    file::{PageId, Page},
+    file::{Page, PageId},
     log::manager::LogManager,
     tx::recovery::logrecord::{LogRecord, UndoContext},
 };
@@ -71,7 +71,9 @@ impl LogRecord for SetI32Record {
     fn undo(&self, ctx: &mut UndoContext) -> anyhow::Result<()> {
         let pinned = ctx.buffer_manager.pin(&self.page_id)?;
         let mut buffer = pinned.lock()?;
-        buffer.contents_mut().set_i32(self.offset as usize, self.value)?;
+        buffer
+            .contents_mut()
+            .set_i32(self.offset as usize, self.value)?;
         buffer.set_modified(self.tx_num, -1);
         Ok(())
     }

@@ -5,7 +5,9 @@ use crate::{
     buffer::{buffer::Buffer, manager::BufferManager},
     log::manager::LogManager,
     tx::recovery::logrecord::{
-        checkpoint_record::CheckpointRecord, commit_record::CommitRecord, from_page, rollback_record::RollbackRecord, set_i32_record::SetI32Record, set_string_record::SetStringRecord, start_record::StartRecord, TxOp, UndoContext
+        TxOp, UndoContext, checkpoint_record::CheckpointRecord, commit_record::CommitRecord,
+        from_page, rollback_record::RollbackRecord, set_i32_record::SetI32Record,
+        set_string_record::SetStringRecord, start_record::StartRecord,
     },
 };
 
@@ -59,13 +61,7 @@ impl RecoveryManager {
         let page_id = buffer
             .page_id()
             .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
-        SetI32Record::write_to_log(
-            &self.log_manager,
-            self.tx_num,
-            page_id,
-            offset,
-            old_val,
-        )
+        SetI32Record::write_to_log(&self.log_manager, self.tx_num, page_id, offset, old_val)
     }
 
     pub fn set_string(
@@ -78,13 +74,7 @@ impl RecoveryManager {
         let page_id = buffer
             .page_id()
             .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
-        SetStringRecord::write_to_log(
-            &self.log_manager,
-            self.tx_num,
-            page_id,
-            offset,
-            &old_val,
-        )
+        SetStringRecord::write_to_log(&self.log_manager, self.tx_num, page_id, offset, &old_val)
     }
 
     fn do_rollback(&mut self) -> anyhow::Result<()> {

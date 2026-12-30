@@ -36,7 +36,10 @@ impl BufferList {
     /// Returns an error if the buffer manager cannot pin the page.
     pub fn pin(&mut self, page_id: &PageId) -> anyhow::Result<()> {
         let buffer = self.buffer_manager.pin(page_id)?;
-        self.buffers.entry(page_id.clone()).or_default().push(buffer);
+        self.buffers
+            .entry(page_id.clone())
+            .or_default()
+            .push(buffer);
 
         Ok(())
     }

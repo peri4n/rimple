@@ -6,7 +6,7 @@ use std::{
 use log::{debug, trace};
 
 use crate::{
-    file::{PageId, FileManager, Page},
+    file::{FileManager, Page, PageId},
     log::iterator::LogIterator,
 };
 
@@ -140,7 +140,10 @@ impl LogManager {
         let log_size = file_manager.size(log_file.as_path())?;
 
         let (current_page, log_page) = if log_size == 0 {
-            trace!("Log file at {} is empty. Allocating page.", log_file.display());
+            trace!(
+                "Log file at {} is empty. Allocating page.",
+                log_file.display()
+            );
             let log_page = empty_log_page(file_manager.page_size())?;
             let blk = file_manager.append_page_with(log_file.as_path(), &log_page)?;
             (blk, log_page)

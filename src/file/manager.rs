@@ -9,7 +9,7 @@ use std::{
 
 use log::{debug, trace};
 
-use crate::file::{PageId, Page};
+use crate::file::{Page, PageId};
 
 /// Manages file I/O operations with caching and page-based access.
 ///
@@ -61,7 +61,10 @@ impl FileManager {
         if page_size == 0 || u32::try_from(page_size).is_err() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Page size must be between 1 and {}, got {page_size}", u32::MAX),
+                format!(
+                    "Page size must be between 1 and {}, got {page_size}",
+                    u32::MAX
+                ),
             ));
         }
 
@@ -73,7 +76,10 @@ impl FileManager {
             std::fs::create_dir_all(path)?;
         }
 
-        trace!("Cleaning up temporary files in directory: {}", path_buf.display());
+        trace!(
+            "Cleaning up temporary files in directory: {}",
+            path_buf.display()
+        );
         for entry in path_buf.read_dir()?.flatten() {
             let is_temp_file = entry
                 .file_name()
@@ -123,7 +129,10 @@ impl FileManager {
             return Ok(Arc::clone(file));
         }
 
-        trace!("File not found in cache. Creating new: {}", file_path.display());
+        trace!(
+            "File not found in cache. Creating new: {}",
+            file_path.display()
+        );
         let file = Arc::new(
             OpenOptions::new()
                 .custom_flags(libc::O_SYNC)

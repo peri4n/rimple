@@ -15,10 +15,7 @@ impl RollbackRecord {
         Ok(RollbackRecord { tx_num })
     }
 
-    pub(crate) fn write_to_log(
-        log_manager: &LogManager,
-        tx_num: i32,
-    ) -> anyhow::Result<usize> {
+    pub(crate) fn write_to_log(log_manager: &LogManager, tx_num: i32) -> anyhow::Result<usize> {
         let mut page = Page::with_size(std::mem::size_of::<i32>() * 2);
         page.set_i32(0, crate::tx::recovery::logrecord::TxOp::Rollback as i32)?;
         page.set_i32(std::mem::size_of::<i32>(), tx_num)?;

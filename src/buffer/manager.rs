@@ -123,7 +123,10 @@ impl BufferManager {
             .wait_timeout_while(slots, self.max_wait, |slots| !can_pin(slots, page_id))
             .map_err(|e| anyhow!("Failed to acquire buffer pool lock: {e}"))?;
         if wait.timed_out() {
-            warn!("No buffer became available for page {page_id} within {:?}", self.max_wait);
+            warn!(
+                "No buffer became available for page {page_id} within {:?}",
+                self.max_wait
+            );
             return Err(BufferError::Timeout(format!(
                 "no buffer became available for page {page_id} within {:?}",
                 self.max_wait
@@ -154,7 +157,11 @@ impl BufferManager {
     ///
     /// Returns an error if the pool lock is poisoned.
     pub fn available(&self) -> anyhow::Result<usize> {
-        Ok(self.lock_slots()?.iter().filter(|slot| slot.pins == 0).count())
+        Ok(self
+            .lock_slots()?
+            .iter()
+            .filter(|slot| slot.pins == 0)
+            .count())
     }
 
     /// Writes all buffers modified by the specified transaction to disk.

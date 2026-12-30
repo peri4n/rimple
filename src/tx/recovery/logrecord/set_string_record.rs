@@ -1,7 +1,7 @@
 use std::mem;
 
 use crate::{
-    file::{PageId, Page},
+    file::{Page, PageId},
     log::manager::LogManager,
     tx::recovery::logrecord::{LogRecord, TxOp, UndoContext},
 };

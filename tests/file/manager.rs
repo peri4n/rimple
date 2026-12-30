@@ -29,10 +29,17 @@ fn page_size_must_be_between_one_and_u32_max() {
     // test + verify
     for page_size in [0, too_large] {
         let err = FileManager::new(&tmp, page_size).err().unwrap();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "page size {page_size}");
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "page size {page_size}"
+        );
     }
     let largest = usize::try_from(u32::MAX).unwrap();
-    assert_eq!(FileManager::new(&tmp, largest).unwrap().page_size(), largest);
+    assert_eq!(
+        FileManager::new(&tmp, largest).unwrap().page_size(),
+        largest
+    );
 }
 
 #[test]
@@ -65,7 +72,13 @@ fn other_files_are_kept_on_initialization() {
     FileManager::new(&db_dir, 4096).unwrap();
 
     // verify
-    for name in ["simpledb.log", "students.tbl", "not_temp", "TEMP", "tempdir"] {
+    for name in [
+        "simpledb.log",
+        "students.tbl",
+        "not_temp",
+        "TEMP",
+        "tempdir",
+    ] {
         assert!(db_dir.join(name).exists(), "{name} should be kept");
     }
 }
@@ -164,8 +177,11 @@ fn concurrent_reads_and_writes_on_different_blocks_do_not_interfere() {
     let fm = Arc::new(FileManager::new(tmp.path(), PAGE_SIZE).unwrap());
     let path = tmp.path().join("shared");
     for block in 0..THREADS {
-        fm.write(&PageId::new(path.clone(), block), &Page::with_size(PAGE_SIZE))
-            .unwrap();
+        fm.write(
+            &PageId::new(path.clone(), block),
+            &Page::with_size(PAGE_SIZE),
+        )
+        .unwrap();
     }
 
     let barrier = Arc::new(Barrier::new(THREADS as usize));
@@ -198,5 +214,9 @@ fn concurrent_reads_and_writes_on_different_blocks_do_not_interfere() {
         handle.join().unwrap();
     }
 
-    assert_eq!(fm.size(&path).unwrap(), THREADS, "writes landed beyond the last block");
+    assert_eq!(
+        fm.size(&path).unwrap(),
+        THREADS,
+        "writes landed beyond the last block"
+    );
 }

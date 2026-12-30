@@ -17,7 +17,10 @@ fn page(block: u64) -> PageId {
 }
 
 fn is_lock_abort(err: &anyhow::Error) -> bool {
-    matches!(err.downcast_ref::<LockTableError>(), Some(LockTableError::LockAbort { .. }))
+    matches!(
+        err.downcast_ref::<LockTableError>(),
+        Some(LockTableError::LockAbort { .. })
+    )
 }
 
 #[test]
@@ -66,7 +69,10 @@ fn shared_lock_waits_until_another_thread_releases_the_exclusive_lock() {
     };
 
     thread::sleep(SHORT_WAIT);
-    assert!(!waiter.is_finished(), "s_lock should wait for the exclusive lock");
+    assert!(
+        !waiter.is_finished(),
+        "s_lock should wait for the exclusive lock"
+    );
     table.unlock(&page(1)).unwrap();
     waiter.join().unwrap().unwrap();
 }
@@ -83,7 +89,10 @@ fn exclusive_lock_waits_until_the_other_shared_locks_are_released() {
     };
 
     thread::sleep(SHORT_WAIT);
-    assert!(!waiter.is_finished(), "x_lock should wait for the other shared lock");
+    assert!(
+        !waiter.is_finished(),
+        "x_lock should wait for the other shared lock"
+    );
     table.unlock(&page(1)).unwrap();
     waiter.join().unwrap().unwrap();
 }

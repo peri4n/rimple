@@ -10,7 +10,7 @@ use anyhow::anyhow;
 
 use crate::{
     buffer::manager::{BufferManager, PinnedBuffer},
-    file::{PageId, FileManager},
+    file::{FileManager, PageId},
     log::manager::LogManager,
     tx::{
         bufferlist::BufferList,
@@ -163,7 +163,10 @@ impl Transaction {
     /// Returns the buffer the transaction has pinned to the page.
     fn buffer(&self, page_id: &PageId) -> anyhow::Result<&PinnedBuffer> {
         self.buffer_list.get_buffer(page_id).ok_or_else(|| {
-            anyhow!("Page {page_id} is not pinned by transaction {}", self.tx_num)
+            anyhow!(
+                "Page {page_id} is not pinned by transaction {}",
+                self.tx_num
+            )
         })
     }
 }

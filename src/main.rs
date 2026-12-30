@@ -1,4 +1,3 @@
-
 use log::info;
 use rimple::db;
 

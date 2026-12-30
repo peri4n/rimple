@@ -192,7 +192,12 @@ fn recover_stops_at_the_last_checkpoint() {
     // checkpoint could revert it.
     {
         let buffer = db.buffer_manager.pin(&page).unwrap();
-        buffer.lock().unwrap().contents_mut().set_i32(0, 99).unwrap();
+        buffer
+            .lock()
+            .unwrap()
+            .contents_mut()
+            .set_i32(0, 99)
+            .unwrap();
     }
     db.begin().recover().unwrap();
 

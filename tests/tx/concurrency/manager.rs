@@ -21,7 +21,10 @@ fn transactions<const N: usize>() -> [ConcurrencyManager; N] {
 }
 
 fn is_lock_abort(err: &anyhow::Error) -> bool {
-    matches!(err.downcast_ref::<LockTableError>(), Some(LockTableError::LockAbort { .. }))
+    matches!(
+        err.downcast_ref::<LockTableError>(),
+        Some(LockTableError::LockAbort { .. })
+    )
 }
 
 #[test]
@@ -81,7 +84,10 @@ fn a_failed_upgrade_keeps_the_shared_lock_until_release() {
     a.x_lock(&page(1)).unwrap_err();
 
     b.release().unwrap();
-    assert!(is_lock_abort(&c.x_lock(&page(1)).unwrap_err()), "`a` still holds a shared lock");
+    assert!(
+        is_lock_abort(&c.x_lock(&page(1)).unwrap_err()),
+        "`a` still holds a shared lock"
+    );
 
     a.release().unwrap();
     c.x_lock(&page(1)).unwrap();

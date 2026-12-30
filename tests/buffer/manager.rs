@@ -59,7 +59,9 @@ impl Setup {
 
     fn value_on_disk(&self, block: u64) -> i32 {
         let mut page = Page::with_size(PAGE_SIZE);
-        self.file_manager.read(&self.page(block), &mut page).unwrap();
+        self.file_manager
+            .read(&self.page(block), &mut page)
+            .unwrap();
         page.get_i32(0).unwrap()
     }
 }
@@ -92,7 +94,11 @@ fn pinning_the_same_page_twice_shares_one_buffer() {
     assert_eq!(second.lock().unwrap().contents().get_i32(0).unwrap(), 42);
 
     drop(first);
-    assert_eq!(s.buffer_manager.available().unwrap(), 1, "still pinned by `second`");
+    assert_eq!(
+        s.buffer_manager.available().unwrap(),
+        1,
+        "still pinned by `second`"
+    );
     drop(second);
     assert_eq!(s.buffer_manager.available().unwrap(), 2);
 }
@@ -107,7 +113,10 @@ fn pin_times_out_when_all_buffers_stay_pinned() {
     let err = s.buffer_manager.pin(&s.page(2)).err().unwrap();
 
     assert!(start.elapsed() >= SHORT_WAIT);
-    assert!(matches!(err.downcast_ref::<BufferError>(), Some(BufferError::Timeout(_))));
+    assert!(matches!(
+        err.downcast_ref::<BufferError>(),
+        Some(BufferError::Timeout(_))
+    ));
 }
 
 #[test]
@@ -123,7 +132,10 @@ fn pin_waits_until_another_thread_unpins_a_buffer() {
     });
 
     thread::sleep(SHORT_WAIT);
-    assert!(!waiter.is_finished(), "pin should wait while the only buffer is pinned");
+    assert!(
+        !waiter.is_finished(),
+        "pin should wait while the only buffer is pinned"
+    );
     drop(held);
     assert_eq!(waiter.join().unwrap(), 1);
 }
@@ -132,7 +144,11 @@ fn pin_waits_until_another_thread_unpins_a_buffer() {
 fn modified_buffer_is_written_back_before_it_is_reused() {
     let s = setup(1, LONG_WAIT, 2);
     modify(&s.pin(0), 100, 1);
-    assert_eq!(s.value_on_disk(0), 0, "not written while it stays in the buffer");
+    assert_eq!(
+        s.value_on_disk(0),
+        0,
+        "not written while it stays in the buffer"
+    );
 
     let _other = s.pin(1);
 

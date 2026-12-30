@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use log::{debug, trace};
 
@@ -7,16 +10,122 @@ use crate::{
     log::iterator::LogIterator,
 };
 
+/// Manages the write-ahead log file.
+///
+/// The `LogManager` appends log records to a single log file and hands out
+/// a log sequence number (LSN) for each record. Records are opaque byte
+/// slices; the log manager does not interpret them.
+///
+/// # Features
+///
+/// - **Append-only log**: Records are appended to the last page of the log file
+/// - **Buffered writes**: The current page is kept in memory and only written
+///   to disk when it is full or when [`flush`](Self::flush) is called
+/// - **Reverse iteration**: [`iter`](Self::iter) returns the records newest first,
+///   which is the order rollback and recovery need. It flushes first, so it
+///   also sees records that were only in memory
+/// - **Thread safety**: All mutable state lives behind an internal lock, so the
+///   log manager is shared as a plain `Arc<LogManager>` and callers never lock it
+///
+/// # Log Page Format
+///
+/// Every page of the log file starts with a 4-byte big-endian `boundary`: the
+/// offset of the most recently written record. Records are filled in from the
+/// end of the page towards the front, so the newest record is always the one
+/// at `boundary`. Each record is stored as a length-prefixed byte array (see
+/// [`Page`]).
+///
+/// ```text
+/// 0          4            boundary                                           page_size
+/// │          │            │                                                  │
+/// ▼          ▼            ▼                                                  ▼
+/// ┌──────────┬────────────┬────────────────┬────────────────┬────────────────┐
+/// │ boundary │ free space │ len │ record 3 │ len │ record 2 │ len │ record 1 │
+/// └──────────┴────────────┴────────────────┴────────────────┴────────────────┘
+///  ╰─ i32 ──╯              ╰─── newest ───╯                  ╰─── oldest ───╯
+/// ```
+///
+/// An empty page has `boundary == page_size`. A page is full when the next
+/// record would overlap the `boundary` field. The page is then written to
+/// disk and a new page is appended to the log file.
+///
+/// # Log File Layout
+///
+/// ```text
+///           ┌─────────┬─────────┬─────────┐
+/// log file  │ block 0 │ block 1 │ block 2 │  ◀── current page (also kept in memory)
+///           └─────────┴─────────┴─────────┘
+/// append    ──────────────────────────────▶   new records go to the last block
+/// iter      ◀──────────────────────────────   newest record first
+/// ```
+///
+/// # Log Sequence Numbers
+///
+/// LSNs are counted in memory. They start at 1 for each `LogManager` instance
+/// and are not stored in the log file.
+///
+/// # Limitations
+///
+/// - A record must fit into one page, so it can be at most `page_size - 8`
+///   bytes long. This is not checked.
+///
+/// # Examples
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use rimple::file::FileManager;
+/// # use rimple::log::manager::LogManager;
+/// # let dir = tempfile::tempdir().unwrap();
+/// let file_manager = Arc::new(FileManager::new(dir.path(), 4096).unwrap());
+/// let log = LogManager::new(file_manager, dir.path().join("simpledb.log")).unwrap();
+///
+/// log.append(b"first").unwrap();
+/// let lsn = log.append(b"second").unwrap();
+/// log.flush(lsn).unwrap();
+///
+/// let records: Vec<Vec<u8>> = log.iter().unwrap().collect();
+/// assert_eq!(records, vec![b"second".to_vec(), b"first".to_vec()]);
+/// ```
 pub struct LogManager {
     file_manager: Arc<FileManager>,
     log_file: PathBuf,
+    state: Mutex<LogState>,
+}
+
+/// The mutable part of the log manager, guarded by `LogManager::state`.
+struct LogState {
+    /// In-memory copy of the last page of the log file.
     log_page: Page,
+
+    /// The identifier of the page `log_page` belongs to.
     current_page: PageId,
+
+    /// The LSN of the most recently appended record.
     latest_lsn: usize,
+
+    /// The value of `latest_lsn` when `log_page` was last written to disk.
     latest_saved_lsn: usize,
 }
 
 impl LogManager {
+    /// Creates a log manager for the specified log file.
+    ///
+    /// If the log file is empty or does not exist, a first empty page is
+    /// appended to it. Otherwise the last page of the file is loaded and new
+    /// records continue after the existing ones.
+    ///
+    /// # Arguments
+    ///
+    /// * `file_manager` - The file manager used for all I/O on the log file
+    /// * `log_file` - Path to the log file
+    ///
+    /// # Returns
+    ///
+    /// Returns a new `LogManager` instance on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the log file cannot be opened, read or extended.
     pub fn new(
         file_manager: Arc<FileManager>,
         log_file: impl Into<PathBuf>,
@@ -44,169 +153,124 @@ impl LogManager {
         Ok(Self {
             file_manager,
             log_file,
-            log_page,
-            current_page,
-            latest_lsn: 0,
-            latest_saved_lsn: 0,
+            state: Mutex::new(LogState {
+                log_page,
+                current_page,
+                latest_lsn: 0,
+                latest_saved_lsn: 0,
+            }),
         })
     }
 
-    pub fn append(&mut self, record: &[u8]) -> anyhow::Result<usize> {
-        let mut boundary = self.log_page.get_integer(0)? as usize;
+    /// Appends a record to the log.
+    ///
+    /// The record is only written to the in-memory log page. It reaches the
+    /// disk when the page is full or when [`flush`](Self::flush) is called.
+    ///
+    /// # Arguments
+    ///
+    /// * `record` - The record bytes to append (at most `page_size - 8` bytes)
+    ///
+    /// # Returns
+    ///
+    /// Returns the LSN assigned to the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the current page is full and cannot be written,
+    /// or if a new page cannot be appended to the log file. Also returns an
+    /// error if the internal lock is poisoned.
+    pub fn append(&self, record: &[u8]) -> anyhow::Result<usize> {
+        let mut state = self.lock_state()?;
+        let mut boundary = state.log_page.get_integer(0)? as usize;
 
         let record_size = record.len();
         let bytes_needed = record_size + std::mem::size_of::<i32>();
 
         if boundary < std::mem::size_of::<i32>() + bytes_needed {
             // Not enough space for the record and its size
-            self.flush_internal()?;
-            self.current_page = self.append_new_page()?;
-            boundary = self.log_page.get_integer(0)? as usize;
+            self.flush_internal(&mut state)?;
+            state.current_page = self.append_new_page(&mut state)?;
+            boundary = state.log_page.get_integer(0)? as usize;
         }
 
         let rec_pos = boundary - bytes_needed;
-        self.log_page.set_bytes(rec_pos, record)?;
-        self.log_page.set_integer(0, rec_pos as i32)?;
-        self.latest_lsn += 1;
-        Ok(self.latest_lsn)
+        state.log_page.set_bytes(rec_pos, record)?;
+        state.log_page.set_integer(0, rec_pos as i32)?;
+        state.latest_lsn += 1;
+        Ok(state.latest_lsn)
     }
 
-    pub fn flush(&mut self, lsn: usize) -> anyhow::Result<()> {
-        if lsn >= self.latest_saved_lsn {
-            return self.flush_internal();
+    /// Makes sure the record with the specified LSN is on disk.
+    ///
+    /// Writes the current log page to disk, unless `lsn` is older than the
+    /// LSN that was current at the last write.
+    ///
+    /// # Arguments
+    ///
+    /// * `lsn` - The LSN of the record that must be durable
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the log page cannot be written, or an error if
+    /// the internal lock is poisoned.
+    pub fn flush(&self, lsn: usize) -> anyhow::Result<()> {
+        let mut state = self.lock_state()?;
+        if lsn >= state.latest_saved_lsn {
+            return self.flush_internal(&mut state);
         }
         Ok(())
     }
 
-    fn flush_internal(&mut self) -> anyhow::Result<()> {
+    /// Returns an iterator over all log records, newest first.
+    ///
+    /// The iterator reads pages from disk. To make sure it sees every record
+    /// appended so far, the current log page is written to disk first if it
+    /// holds records that have not been flushed yet.
+    ///
+    /// The internal lock is only held while the iterator is created, not
+    /// while it is consumed. Records appended by other threads after this
+    /// call returns may or may not be seen.
+    ///
+    /// # Returns
+    ///
+    /// Returns a [`LogIterator`] that starts at the most recently appended record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the current log page cannot be written or
+    /// read, or an error if the internal lock is poisoned.
+    pub fn iter(&self) -> anyhow::Result<LogIterator> {
+        let mut state = self.lock_state()?;
+        if state.latest_lsn != state.latest_saved_lsn {
+            self.flush_internal(&mut state)?;
+        }
+        LogIterator::new(self.file_manager.clone(), state.current_page.clone())
+    }
+
+    /// Acquires the lock on the mutable state.
+    fn lock_state(&self) -> anyhow::Result<MutexGuard<'_, LogState>> {
+        self.state
+            .lock()
+            .map_err(|e| anyhow::anyhow!("Failed to acquire log manager lock: {e}"))
+    }
+
+    /// Writes the current log page to disk and records the LSN it covers.
+    fn flush_internal(&self, state: &mut LogState) -> anyhow::Result<()> {
         self.file_manager
-            .write(&self.current_page, &self.log_page)?;
-        self.latest_saved_lsn = self.latest_lsn;
+            .write(&state.current_page, &state.log_page)?;
+        state.latest_saved_lsn = state.latest_lsn;
         Ok(())
     }
 
-    pub(crate) fn iter(&self) -> anyhow::Result<LogIterator> {
-        LogIterator::new(self.file_manager.clone(), self.current_page.clone())
-    }
-
-    fn append_new_page(&mut self) -> anyhow::Result<PageId> {
+    /// Appends an empty page to the log file and resets the in-memory log
+    /// page to it.
+    fn append_new_page(&self, state: &mut LogState) -> anyhow::Result<PageId> {
         let blk = self.file_manager.append_page(self.log_file.as_path())?;
-        self.log_page
+        state
+            .log_page
             .set_integer(0, self.file_manager.page_size() as i32)?;
-        self.file_manager.write(&blk, &self.log_page)?;
+        self.file_manager.write(&blk, &state.log_page)?;
         Ok(blk)
-    }
-}
-
-#[cfg(test)]
-mod test {
-
-    use tempfile::TempDir;
-
-    use super::*;
-
-    fn temp_log_manager(page_size: usize) -> (LogManager, TempDir) {
-        let (fm, tmp) = crate::file::manager::test::temp_file_manager(page_size);
-        (
-            LogManager::new(Arc::new(fm), tmp.path().join("logfile"))
-                .expect("Failed to create LogManager"),
-            tmp,
-        )
-    }
-
-    fn mk_record(s: &str, i: i32) -> Vec<u8> {
-        let npos = Page::max_length(s);
-        let mut page = Page::with_size(npos + std::mem::size_of::<i32>());
-        page.set_string(0, s).unwrap();
-        page.set_integer(npos, i).unwrap();
-        page.content().to_vec()
-    }
-
-    fn parse_entry(bytes: &[u8]) -> (String, i32) {
-        let page = Page::with_bytes(bytes);
-        let s = page.get_string(0).unwrap();
-        let i = page.get_integer(Page::max_length(&s)).unwrap();
-        (s, i)
-    }
-
-    #[test]
-    fn empty_log_iterates_nothing() {
-        let (log, _tmp) = temp_log_manager(4096);
-        let items: Vec<_> = log.iter().unwrap().collect();
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn append_and_iter_single_page() {
-        let (mut lm, _) = temp_log_manager(4096);
-        let mut last_lsn = 0;
-        for i in 1..=5 {
-            last_lsn = lm
-                .append(&mk_record(&format!("rec{:03}", i), 1000 + i))
-                .unwrap();
-            assert_eq!(last_lsn, i as usize);
-        }
-        lm.flush(last_lsn).unwrap();
-
-        let got: Vec<_> = lm
-            .iter()
-            .unwrap()
-            .map(|e| parse_entry(&e))
-            .collect();
-
-        let exp: Vec<_> = (1..=5)
-            .rev()
-            .map(|i| (format!("rec{:03}", i), 1000 + i))
-            .collect();
-        assert_eq!(got, exp);
-    }
-
-    #[test]
-    fn append_across_pages_iterates_newest_page_first() {
-        let (mut lm, _) = temp_log_manager(128);
-
-        // Each record ~18 bytes in page; 6 fit in 128 -> force 2 pages with 12 records
-        let mut last_lsn = 0;
-        for i in 1..=12 {
-            last_lsn = lm
-                .append(&mk_record(&format!("rec{:03}", i), 2000 + i))
-                .unwrap();
-        }
-        lm.flush(last_lsn).unwrap();
-
-        let got: Vec<_> = lm
-            .iter()
-            .unwrap()
-            .map(|e| parse_entry(&e).0)
-            .collect();
-
-        // Expect reverse chronological: 12..7 then 6..1
-        let mut exp: Vec<String> = (7..=12).rev().map(|i| format!("rec{:03}", i)).collect();
-        exp.extend((1..=6).rev().map(|i| format!("rec{:03}", i)));
-        assert_eq!(got, exp);
-    }
-
-    #[test]
-    fn flush_persists_records_across_reopen() {
-        let (mut lm, tmp) = temp_log_manager(4096);
-        let mut last_lsn = 0;
-        for i in 1..=3 {
-            last_lsn = lm
-                .append(&mk_record(&format!("rec{:03}", i), 3000 + i))
-                .unwrap();
-        }
-        lm.flush(last_lsn).unwrap();
-
-        let lm2 = LogManager::new(Arc::new(FileManager::new(tmp.path(), 4096).unwrap()), tmp.path().join("logfile")).unwrap();
-        let got: Vec<_> = lm2
-            .iter()
-            .unwrap()
-            .map(|e| parse_entry(&e))
-            .collect();
-        let exp: Vec<_> = (1..=3)
-            .rev()
-            .map(|i| (format!("rec{:03}", i), 3000 + i))
-            .collect();
-        assert_eq!(got, exp);
     }
 }

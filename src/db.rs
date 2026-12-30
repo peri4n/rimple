@@ -8,7 +8,7 @@ use std::{
 
 pub struct SimpleDB {
     file_manager: Arc<FileManager>,
-    log_manager: Arc<Mutex<LogManager>>,
+    log_manager: Arc<LogManager>,
     buffer_manager: Arc<Mutex<BufferManager>>,
 }
 
@@ -22,10 +22,10 @@ impl SimpleDB {
             page_size
         );
         let file_manager = Arc::new(FileManager::new(&dirname, page_size)?);
-        let log_manager = Arc::new(Mutex::new(LogManager::new(
+        let log_manager = Arc::new(LogManager::new(
             file_manager.clone(),
             dirname.as_ref().join(Self::LOG_FILE),
-        )?));
+        )?);
 
         let buffer_manager = Arc::new(Mutex::new(BufferManager::new(
             file_manager.clone(),
@@ -47,7 +47,7 @@ impl SimpleDB {
     }
 
     #[must_use]
-    pub fn log_manager(&self) -> &Mutex<LogManager> {
+    pub fn log_manager(&self) -> &LogManager {
         &self.log_manager
     }
 }

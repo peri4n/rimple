@@ -21,7 +21,7 @@ pub enum BufferError {
 
 pub struct BufferManager {
     file_manager: Arc<FileManager>,
-    log_manager: Arc<Mutex<LogManager>>,
+    log_manager: Arc<LogManager>,
     pool: Vec<Arc<Mutex<Buffer>>>,
     available: usize,
     max_time: u64,
@@ -30,7 +30,7 @@ pub struct BufferManager {
 impl BufferManager {
     pub fn new(
         file_manager: Arc<FileManager>,
-        log_manager: Arc<Mutex<LogManager>>,
+        log_manager: Arc<LogManager>,
         num_buffers: usize,
     ) -> Self {
         debug!(

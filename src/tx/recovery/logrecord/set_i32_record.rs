@@ -1,7 +1,4 @@
-use std::{
-    mem,
-    sync::{Arc, Mutex},
-};
+use std::mem;
 
 use crate::{
     file::{PageId, Page},
@@ -37,7 +34,7 @@ impl SetI32Record {
     }
 
     pub(crate) fn write_to_log(
-        log_manager: Arc<Mutex<LogManager>>,
+        log_manager: &LogManager,
         tx_num: i32,
         page_id: &PageId,
         offset: usize,
@@ -58,7 +55,7 @@ impl SetI32Record {
         page.set_integer(opos, offset as i32)?;
         page.set_integer(vpos, value)?;
 
-        log_manager.lock().unwrap().append(page.content())
+        log_manager.append(page.content())
     }
 }
 

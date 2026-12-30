@@ -1,5 +1,3 @@
-use std::sync::{Arc, Mutex};
-
 use crate::{
     file::Page,
     log::manager::LogManager,
@@ -14,13 +12,13 @@ impl CheckpointRecord {
     }
 
     pub(crate) fn write_to_log(
-        log_manager: Arc<Mutex<LogManager>>,
+        log_manager: &LogManager,
         tx_num: i32,
     ) -> anyhow::Result<usize> {
         let mut page = Page::with_size(std::mem::size_of::<i32>() * 2);
         page.set_integer(0, TxOp::Checkpoint as i32)?;
         page.set_integer(std::mem::size_of::<i32>(), tx_num)?;
-        log_manager.lock().unwrap().append(page.content())
+        log_manager.append(page.content())
     }
 }
 

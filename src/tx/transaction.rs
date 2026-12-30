@@ -28,7 +28,7 @@ pub struct Transaction {
 impl Transaction {
     pub fn new(
         file_manager: Arc<FileManager>,
-        log_manager: Arc<Mutex<LogManager>>,
+        log_manager: Arc<LogManager>,
         buffer_manager: Arc<Mutex<BufferManager>>,
         tx_num: Arc<Mutex<i32>>,
         lock_table: Arc<Mutex<LockTable>>,

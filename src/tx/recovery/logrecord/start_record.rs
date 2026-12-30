@@ -1,4 +1,4 @@
-use std::{mem, sync::{Arc, Mutex}};
+use std::mem;
 
 use crate::{
     file::Page,
@@ -17,11 +17,11 @@ impl StartRecord {
         Ok(StartRecord { tx_num })
     }
 
-    pub(crate) fn write_to_log(log_manager: Arc<Mutex<LogManager>>, tx_num: i32) -> anyhow::Result<usize> {
+    pub(crate) fn write_to_log(log_manager: &LogManager, tx_num: i32) -> anyhow::Result<usize> {
         let mut page = Page::with_size(mem::size_of::<i32>() * 2);
         page.set_integer(0, TxOp::Start as i32)?;
         page.set_integer(mem::size_of::<i32>(), tx_num)?;
-        log_manager.lock().unwrap().append(page.content())
+        log_manager.append(page.content())
     }
 }
 

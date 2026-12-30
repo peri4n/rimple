@@ -1,7 +1,4 @@
-use std::{
-    io,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
 use crate::{
     file::{PageId, FileManager, Page},
@@ -12,7 +9,7 @@ use crate::{
 pub struct Buffer {
     file_manager: Arc<FileManager>,
 
-    log_manager: Arc<Mutex<LogManager>>,
+    log_manager: Arc<LogManager>,
 
     /// The contents of the buffer, represented as a Page.
     page: Page,
@@ -31,7 +28,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub fn new(file_manager: Arc<FileManager>, log_manager: Arc<Mutex<LogManager>>) -> Self {
+    pub fn new(file_manager: Arc<FileManager>, log_manager: Arc<LogManager>) -> Self {
         Self {
             file_manager: file_manager.clone(),
             log_manager: log_manager.clone(),
@@ -92,11 +89,7 @@ impl Buffer {
 
     pub(crate) fn flush(&mut self) -> anyhow::Result<()> {
         if self.txnum >= 0 {
-            let mut log_manager = self
-                .log_manager
-                .lock()
-                .map_err(|_| io::Error::other("Failed to acquire log manager lock"))?;
-            log_manager.flush(self.lsn as usize)?;
+            self.log_manager.flush(self.lsn as usize)?;
             self.file_manager
                 .write(self.page_id.as_ref().unwrap(), &self.page)?;
         }

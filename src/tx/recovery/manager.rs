@@ -10,7 +10,7 @@ use crate::{
 };
 
 pub struct RecoveryManager {
-    log_manager: Arc<Mutex<LogManager>>,
+    log_manager: Arc<LogManager>,
     buffer_manager: Arc<Mutex<BufferManager>>,
     tx_num: i32,
 }
@@ -18,10 +18,10 @@ pub struct RecoveryManager {
 impl RecoveryManager {
     pub fn new(
         tx_num: i32,
-        log_manager: Arc<Mutex<LogManager>>,
+        log_manager: Arc<LogManager>,
         buffer_manager: Arc<Mutex<BufferManager>>,
     ) -> Self {
-        StartRecord::write_to_log(log_manager.clone(), tx_num).unwrap();
+        StartRecord::write_to_log(&log_manager, tx_num).unwrap();
         RecoveryManager {
             log_manager,
             buffer_manager,
@@ -31,15 +31,15 @@ impl RecoveryManager {
 
     pub fn commit(&mut self) -> anyhow::Result<()> {
         self.buffer_manager.lock().unwrap().flush_all(self.tx_num)?;
-        let lsn = CommitRecord::write_to_log(self.log_manager.clone(), self.tx_num)?;
-        self.log_manager.lock().unwrap().flush(lsn)
+        let lsn = CommitRecord::write_to_log(&self.log_manager, self.tx_num)?;
+        self.log_manager.flush(lsn)
     }
 
     pub fn rollback(&mut self) -> anyhow::Result<()> {
         self.do_rollback()?;
         self.buffer_manager.lock().unwrap().flush_all(self.tx_num)?;
-        let lsn = RollbackRecord::write_to_log(self.log_manager.clone(), self.tx_num)?;
-        self.log_manager.lock().unwrap().flush(lsn)
+        let lsn = RollbackRecord::write_to_log(&self.log_manager, self.tx_num)?;
+        self.log_manager.flush(lsn)
     }
 
     pub fn recover(&mut self) -> anyhow::Result<()> {
@@ -49,8 +49,8 @@ impl RecoveryManager {
             .unwrap()
             .flush_all(self.tx_num)
             .unwrap();
-        let lsn = CheckpointRecord::write_to_log(self.log_manager.clone(), self.tx_num).unwrap();
-        self.log_manager.lock().unwrap().flush(lsn)
+        let lsn = CheckpointRecord::write_to_log(&self.log_manager, self.tx_num).unwrap();
+        self.log_manager.flush(lsn)
     }
 
     pub fn set_int(
@@ -64,7 +64,7 @@ impl RecoveryManager {
             .page_id()
             .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
         SetI32Record::write_to_log(
-            self.log_manager.clone(),
+            &self.log_manager,
             self.tx_num,
             page_id,
             offset,
@@ -83,7 +83,7 @@ impl RecoveryManager {
             .page_id()
             .ok_or_else(|| anyhow!("Buffer is not assigned to a page"))?;
         SetStringRecord::write_to_log(
-            self.log_manager.clone(),
+            &self.log_manager,
             self.tx_num,
             page_id,
             offset,
@@ -95,7 +95,7 @@ impl RecoveryManager {
         let mut ctx = UndoContext {
             buffer_manager: self.buffer_manager.clone(),
         };
-        for entry in self.log_manager.lock().unwrap().iter()? {
+        for entry in self.log_manager.iter()? {
             let log_record = from_page(&entry)?;
             if log_record.op() == TxOp::Start {
                 return Ok(());
@@ -111,7 +111,7 @@ impl RecoveryManager {
         let mut ctx = UndoContext {
             buffer_manager: self.buffer_manager.clone(),
         };
-        for entry in self.log_manager.lock().unwrap().iter().unwrap() {
+        for entry in self.log_manager.iter().unwrap() {
             let log_record = from_page(&entry).unwrap();
             // TODO: maybe a match statement would be better here
             if log_record.op() == TxOp::Checkpoint {

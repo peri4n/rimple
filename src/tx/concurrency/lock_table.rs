@@ -28,8 +28,7 @@ pub enum LockTableError {
 
 /// Handles locking for transactions.
 ///
-/// Each page can have multiple shared locks (indicated by a positive integer value in the locks map),
-/// or a single exclusive lock (indicated by a negative integer value in the locks map).
+/// Each page can have multiple shared locks or a single exclusive lock.
 /// If the page is not locked, it will not be present in the locks map.
 ///
 /// The lock table is shared between transactions as `Arc<LockTable>`, and all
@@ -37,13 +36,24 @@ pub enum LockTableError {
 /// another transaction waits until that lock is released, for at most the
 /// maximum wait time.
 pub struct LockTable {
-    locks: Mutex<HashMap<PageId, i32>>,
+    locks: Mutex<HashMap<PageId, PageLock>>,
 
     /// Signalled whenever a lock is released.
     lock_released: Condvar,
 
     /// How long a lock request waits before it gives up.
     max_wait: Duration,
+}
+
+/// The locks held on one page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageLock {
+    /// Shared locks held by this many transactions. Never 0: the page's entry
+    /// is removed from the locks map instead.
+    Shared(usize),
+
+    /// An exclusive lock held by one transaction.
+    Exclusive,
 }
 
 impl Default for LockTable {
@@ -83,7 +93,11 @@ impl LockTable {
     /// is poisoned.
     pub fn s_lock(&self, page_id: &PageId) -> anyhow::Result<()> {
         let mut locks = self.wait_while(page_id, |locks| has_x_lock(locks, page_id))?;
-        *locks.entry(page_id.clone()).or_insert(0) += 1; // will not be negative
+        let count = match locks.get(page_id) {
+            Some(PageLock::Shared(count)) => count + 1,
+            _ => 1,
+        };
+        locks.insert(page_id.clone(), PageLock::Shared(count));
         Ok(())
     }
 
@@ -99,7 +113,7 @@ impl LockTable {
     /// is poisoned.
     pub fn x_lock(&self, page_id: &PageId) -> anyhow::Result<()> {
         let mut locks = self.wait_while(page_id, |locks| has_other_s_locks(locks, page_id))?;
-        locks.insert(page_id.clone(), -1); // means eXclusive lock
+        locks.insert(page_id.clone(), PageLock::Exclusive);
         Ok(())
     }
 
@@ -115,16 +129,17 @@ impl LockTable {
     /// error if the internal lock is poisoned.
     pub fn unlock(&self, page_id: &PageId) -> anyhow::Result<()> {
         let mut locks = self.lock_locks()?;
-        let Some(count) = locks.get_mut(page_id) else {
-            return Err(LockTableError::NotLocked {
-                page_id: page_id.clone(),
+        match locks.get_mut(page_id) {
+            None => {
+                return Err(LockTableError::NotLocked {
+                    page_id: page_id.clone(),
+                }
+                .into());
             }
-            .into());
-        };
-        if *count > 1 {
-            *count -= 1;
-        } else {
-            locks.remove(page_id);
+            Some(PageLock::Shared(count)) if *count > 1 => *count -= 1,
+            Some(_) => {
+                locks.remove(page_id);
+            }
         }
         self.lock_released.notify_all();
         Ok(())
@@ -134,8 +149,8 @@ impl LockTable {
     fn wait_while(
         &self,
         page_id: &PageId,
-        must_wait: impl FnMut(&mut HashMap<PageId, i32>) -> bool,
-    ) -> anyhow::Result<MutexGuard<'_, HashMap<PageId, i32>>> {
+        must_wait: impl FnMut(&mut HashMap<PageId, PageLock>) -> bool,
+    ) -> anyhow::Result<MutexGuard<'_, HashMap<PageId, PageLock>>> {
         let locks = self.lock_locks()?;
         let (locks, wait) = self
             .lock_released
@@ -150,21 +165,19 @@ impl LockTable {
         Ok(locks)
     }
 
-    fn lock_locks(&self) -> anyhow::Result<MutexGuard<'_, HashMap<PageId, i32>>> {
+    fn lock_locks(&self) -> anyhow::Result<MutexGuard<'_, HashMap<PageId, PageLock>>> {
         self.locks
             .lock()
             .map_err(|e| anyhow!("Failed to acquire lock table lock: {e}"))
     }
 }
 
-fn has_x_lock(locks: &HashMap<PageId, i32>, page_id: &PageId) -> bool {
-    get_lock_val(locks, page_id) < 0
+fn has_x_lock(locks: &HashMap<PageId, PageLock>, page_id: &PageId) -> bool {
+    matches!(locks.get(page_id), Some(PageLock::Exclusive))
 }
 
-fn has_other_s_locks(locks: &HashMap<PageId, i32>, page_id: &PageId) -> bool {
-    get_lock_val(locks, page_id) > 1
-}
-
-fn get_lock_val(locks: &HashMap<PageId, i32>, page_id: &PageId) -> i32 {
-    locks.get(page_id).copied().unwrap_or(0)
+/// Returns whether other transactions hold shared locks on the page, assuming
+/// the caller holds one of them.
+fn has_other_s_locks(locks: &HashMap<PageId, PageLock>, page_id: &PageId) -> bool {
+    matches!(locks.get(page_id), Some(PageLock::Shared(count)) if *count > 1)
 }

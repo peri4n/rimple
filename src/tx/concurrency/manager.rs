@@ -8,9 +8,14 @@ pub struct ConcurrencyManager {
     // static member, there should only be one lock table for the entire system
     lock_tbl: Arc<LockTable>,
 
-    // TODO: Refactor string here.
-    // It should be an enum with variants SharedLock and ExclusiveLock
-    locks: HashMap<PageId, String>,
+    locks: HashMap<PageId, LockMode>,
+}
+
+/// The kind of lock a transaction holds on a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockMode {
+    Shared,
+    Exclusive,
 }
 
 // TODO: Look through
@@ -34,7 +39,7 @@ impl ConcurrencyManager {
     pub fn s_lock(&mut self, page_id: &PageId) -> anyhow::Result<()> {
         if !self.locks.contains_key(page_id) {
             self.lock_tbl.s_lock(page_id)?;
-            self.locks.insert(page_id.clone(), "S".to_string());
+            self.locks.insert(page_id.clone(), LockMode::Shared);
         }
 
         Ok(())
@@ -50,7 +55,7 @@ impl ConcurrencyManager {
         if !self.has_x_lock(page_id) {
             self.s_lock(page_id)?;
             self.lock_tbl.x_lock(page_id)?;
-            self.locks.insert(page_id.clone(), "X".to_string());
+            self.locks.insert(page_id.clone(), LockMode::Exclusive);
         }
 
         Ok(())
@@ -70,8 +75,6 @@ impl ConcurrencyManager {
     }
 
     fn has_x_lock(&self, page_id: &PageId) -> bool {
-        self.locks
-            .get(page_id)
-            .is_some_and(|lock_type| lock_type == "X")
+        self.locks.get(page_id) == Some(&LockMode::Exclusive)
     }
 }

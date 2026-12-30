@@ -172,8 +172,39 @@ impl FileManager {
     ///
     /// Returns an I/O error if the file cannot be accessed or extended.
     pub fn append_page(&self, path: &Path) -> anyhow::Result<PageId> {
+        self.append_page_with(path, &Page::with_size(self.page_size))
+    }
+
+    /// Appends a new page with the given contents to the specified file.
+    ///
+    /// The page is written with a single write, so the new block never
+    /// exists on disk with other contents than `page`. Use this instead of
+    /// [`append_page`](Self::append_page) followed by [`write`](Self::write)
+    /// when an all-zero page is not a valid state for the file's format.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The file to append to
+    /// * `page` - The contents of the new page (must be exactly the page size)
+    ///
+    /// # Returns
+    ///
+    /// Returns the `PageId` of the newly created page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `page` does not have the configured page size, or
+    /// an I/O error if the file cannot be accessed or extended.
+    pub fn append_page_with(&self, path: &Path, page: &Page) -> anyhow::Result<PageId> {
+        if page.len() != self.page_size {
+            anyhow::bail!(
+                "Page has {} bytes, but the page size is {}",
+                page.len(),
+                self.page_size
+            );
+        }
         let new_page_id = PageId::new(path.to_path_buf(), self.size(path)?);
-        self.write(&new_page_id, &Page::with_size(self.page_size))?;
+        self.write(&new_page_id, page)?;
 
         Ok(new_page_id)
     }

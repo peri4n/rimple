@@ -95,6 +95,39 @@ fn appending_pages_increases_file_size() {
 }
 
 #[test]
+fn append_page_with_writes_contents_at_the_next_block() {
+    // setup
+    let (fm, tmp) = temp_file_manager(512);
+    let path = tmp.path().join("appendfile");
+    fm.append_page(&path).unwrap();
+    let mut page = Page::with_size(512);
+    page.set_string(0, "appended").unwrap();
+
+    // test
+    let page_id = fm.append_page_with(&path, &page).unwrap();
+
+    // verify
+    assert_eq!(page_id, PageId::new(path.clone(), 1));
+    assert_eq!(fm.size(&path).unwrap(), 2);
+    let mut read_back = Page::with_size(512);
+    fm.read(&page_id, &mut read_back).unwrap();
+    assert_eq!(read_back.content(), page.content());
+}
+
+#[test]
+fn append_page_with_rejects_a_page_of_the_wrong_size() {
+    // setup
+    let (fm, tmp) = temp_file_manager(512);
+    let path = tmp.path().join("appendfile");
+
+    // test + verify
+    for size in [0, 511, 513] {
+        assert!(fm.append_page_with(&path, &Page::with_size(size)).is_err());
+    }
+    assert_eq!(fm.size(&path).unwrap(), 0);
+}
+
+#[test]
 fn reading_nonexistent_file_returns_error() {
     // setup
     let (fm, tmp) = temp_file_manager(4096);

@@ -47,7 +47,12 @@ use crate::{
 ///
 /// An empty page has `boundary == page_size`. A page is full when the next
 /// record would overlap the `boundary` field. The page is then written to
-/// disk and a new page is appended to the log file.
+/// disk and a new page is appended to the log file with a single write.
+///
+/// A `boundary` of 0 also counts as an empty page. That way a page that is
+/// still all zeros, for example after a crash right after it was allocated,
+/// is a valid empty page rather than a damaged one. Any other value outside
+/// `4..=page_size` means the page is damaged.
 ///
 /// # Log File Layout
 ///
@@ -132,21 +137,19 @@ impl LogManager {
     ) -> anyhow::Result<Self> {
         debug!("Start to initialize log manager");
         let log_file = log_file.into();
-        let page_size = file_manager.page_size();
-        let mut log_page = Page::with_size(page_size);
         let log_size = file_manager.size(log_file.as_path())?;
 
-        let current_page = if log_size == 0 {
+        let (current_page, log_page) = if log_size == 0 {
             trace!("Log file at {} is empty. Allocating page.", log_file.display());
-            let blk = file_manager.append_page(log_file.as_path())?;
-            log_page.set_integer(0, file_manager.page_size() as i32)?;
-            file_manager.write(&blk, &log_page)?;
-            blk
+            let log_page = empty_log_page(file_manager.page_size())?;
+            let blk = file_manager.append_page_with(log_file.as_path(), &log_page)?;
+            (blk, log_page)
         } else {
             trace!("Log file at {} already exists.", log_file.display());
-            let page = PageId::new(log_file.clone(), log_size - 1);
-            file_manager.read(&page, &mut log_page)?;
-            page
+            let blk = PageId::new(log_file.clone(), log_size - 1);
+            let mut log_page = Page::with_size(file_manager.page_size());
+            file_manager.read(&blk, &mut log_page)?;
+            (blk, log_page)
         };
 
         debug!("Log manager initialization done");
@@ -182,16 +185,16 @@ impl LogManager {
     /// error if the internal lock is poisoned.
     pub fn append(&self, record: &[u8]) -> anyhow::Result<usize> {
         let mut state = self.lock_state()?;
-        let mut boundary = state.log_page.get_integer(0)? as usize;
+        let mut boundary = read_boundary(&state.log_page)?;
 
         let record_size = record.len();
         let bytes_needed = record_size + std::mem::size_of::<i32>();
 
-        if boundary < std::mem::size_of::<i32>() + bytes_needed {
+        if boundary < BOUNDARY_SIZE + bytes_needed {
             // Not enough space for the record and its size
             self.flush_internal(&mut state)?;
-            state.current_page = self.append_new_page(&mut state)?;
-            boundary = state.log_page.get_integer(0)? as usize;
+            self.start_new_page(&mut state)?;
+            boundary = read_boundary(&state.log_page)?;
         }
 
         let rec_pos = boundary - bytes_needed;
@@ -263,14 +266,49 @@ impl LogManager {
         Ok(())
     }
 
-    /// Appends an empty page to the log file and resets the in-memory log
-    /// page to it.
-    fn append_new_page(&self, state: &mut LogState) -> anyhow::Result<PageId> {
-        let blk = self.file_manager.append_page(self.log_file.as_path())?;
-        state
-            .log_page
-            .set_integer(0, self.file_manager.page_size() as i32)?;
-        self.file_manager.write(&blk, &state.log_page)?;
-        Ok(blk)
+    /// Appends an empty log page to the log file and makes it the current page.
+    ///
+    /// The page is written with a single write, and the state is only
+    /// changed once that write has succeeded. If it fails, the current page
+    /// and its in-memory copy stay as they were.
+    fn start_new_page(&self, state: &mut LogState) -> anyhow::Result<()> {
+        let log_page = empty_log_page(self.file_manager.page_size())?;
+        let blk = self
+            .file_manager
+            .append_page_with(self.log_file.as_path(), &log_page)?;
+        state.log_page = log_page;
+        state.current_page = blk;
+        Ok(())
     }
+}
+
+/// Size of the `boundary` field at the start of every log page.
+const BOUNDARY_SIZE: usize = std::mem::size_of::<i32>();
+
+/// Creates an empty log page: all zeros except `boundary == page_size`.
+fn empty_log_page(page_size: usize) -> anyhow::Result<Page> {
+    let mut page = Page::with_size(page_size);
+    page.set_integer(0, i32::try_from(page_size)?)?;
+    Ok(page)
+}
+
+/// Reads the `boundary` of a log page, the offset of its newest record.
+///
+/// A boundary of 0 means the page is empty, the same as `page.len()`. This is
+/// what a page looks like that is still all zeros, for example after a crash
+/// right after it was appended to the log file.
+///
+/// # Errors
+///
+/// Returns an error if the boundary is outside `BOUNDARY_SIZE..=page.len()`,
+/// which means the page is damaged.
+pub(crate) fn read_boundary(page: &Page) -> anyhow::Result<usize> {
+    let raw = page.get_integer(0)?;
+    if raw == 0 {
+        return Ok(page.len());
+    }
+    usize::try_from(raw)
+        .ok()
+        .filter(|boundary| (BOUNDARY_SIZE..=page.len()).contains(boundary))
+        .ok_or_else(|| anyhow::anyhow!("Invalid log page boundary {raw}"))
 }

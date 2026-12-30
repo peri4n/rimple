@@ -1,61 +1,59 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    buffer::{buffer::Buffer, manager::BufferManager},
+    buffer::manager::{BufferManager, PinnedBuffer},
     file::PageId,
 };
 
+/// The buffers pinned by one transaction.
+///
+/// Each pin is kept as its own [`PinnedBuffer`], so a page that was pinned
+/// several times stays pinned until it has been unpinned as often.
 pub struct BufferList {
-    buffers: HashMap<PageId, Arc<Mutex<Buffer>>>,
-    pins: Vec<PageId>,
-    buffer_manager: Arc<Mutex<BufferManager>>,
+    buffers: HashMap<PageId, Vec<PinnedBuffer>>,
+    buffer_manager: Arc<BufferManager>,
 }
 
 impl BufferList {
-    pub fn new(buffer_manager: Arc<Mutex<BufferManager>>) -> Self {
+    #[must_use]
+    pub fn new(buffer_manager: Arc<BufferManager>) -> Self {
         BufferList {
             buffers: HashMap::new(),
-            pins: Vec::new(),
             buffer_manager,
         }
     }
 
-    pub fn get_buffer(&self, page_id: &PageId) -> Option<&Arc<Mutex<Buffer>>> {
-        self.buffers.get(page_id)
+    /// Returns the buffer pinned to the page, if the page is pinned.
+    #[must_use]
+    pub fn get_buffer(&self, page_id: &PageId) -> Option<&PinnedBuffer> {
+        self.buffers.get(page_id).and_then(|pins| pins.first())
     }
 
+    /// Pins the page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer manager cannot pin the page.
     pub fn pin(&mut self, page_id: &PageId) -> anyhow::Result<()> {
-        let buffer = self.buffer_manager.lock().unwrap().pin(page_id)?;
-        self.buffers.insert(page_id.clone(), buffer);
-        self.pins.push(page_id.clone());
+        let buffer = self.buffer_manager.pin(page_id)?;
+        self.buffers.entry(page_id.clone()).or_default().push(buffer);
 
         Ok(())
     }
 
-    pub fn unpin(&mut self, page_id: &PageId) -> anyhow::Result<()> {
-        if let Some(buffer) = self.buffers.get(page_id) {
-            self.buffer_manager.lock().unwrap().unpin(buffer.clone())?;
-            self.pins.retain(|b| b != page_id);
-            if self.pins.iter().filter(|b| *b == page_id).count() == 0 {
+    /// Unpins the page once. Does nothing if the page is not pinned.
+    pub fn unpin(&mut self, page_id: &PageId) {
+        if let Some(pins) = self.buffers.get_mut(page_id) {
+            // Dropping the `PinnedBuffer` unpins the buffer.
+            pins.pop();
+            if pins.is_empty() {
                 self.buffers.remove(page_id);
             }
         }
-
-        Ok(())
     }
 
-    pub fn unpin_all(&mut self) -> anyhow::Result<()> {
-        for page_id in &self.pins {
-            if let Some(buffer) = self.buffers.get(page_id) {
-                self.buffer_manager.lock().unwrap().unpin(buffer.clone())?;
-            }
-        }
+    /// Unpins all pages.
+    pub fn unpin_all(&mut self) {
         self.buffers.clear();
-        self.pins.clear();
-
-        Ok(())
     }
 }

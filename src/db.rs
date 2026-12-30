@@ -1,15 +1,12 @@
 use log::info;
 
 use crate::{buffer::manager::BufferManager, file::FileManager, log::manager::LogManager};
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{path::Path, sync::Arc};
 
 pub struct SimpleDB {
     file_manager: Arc<FileManager>,
     log_manager: Arc<LogManager>,
-    buffer_manager: Arc<Mutex<BufferManager>>,
+    buffer_manager: Arc<BufferManager>,
 }
 
 impl SimpleDB {
@@ -27,11 +24,11 @@ impl SimpleDB {
             dirname.as_ref().join(Self::LOG_FILE),
         )?);
 
-        let buffer_manager = Arc::new(Mutex::new(BufferManager::new(
+        let buffer_manager = Arc::new(BufferManager::new(
             file_manager.clone(),
             log_manager.clone(),
             8, // default number of buffers
-        )));
+        ));
 
         info!("Database initialization done");
         Ok(SimpleDB {

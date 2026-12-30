@@ -13,7 +13,7 @@ use crate::{
     file::Page,
     tx::recovery::logrecord::{checkpoint_record::CheckpointRecord, start_record::StartRecord},
 };
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
 pub enum TxOp {
@@ -58,5 +58,5 @@ pub fn from_page(bytes: &[u8]) -> anyhow::Result<Box<dyn LogRecord>> {
 }
 
 pub struct UndoContext {
-    pub buffer_manager: Arc<Mutex<BufferManager>>,
+    pub buffer_manager: Arc<BufferManager>,
 }

@@ -1,26 +1,24 @@
-use std::sync::Arc;
-
 use crate::{
-    file::{PageId, FileManager, Page},
+    file::{FileManager, Page, PageId},
     log::manager::LogManager,
 };
 
 /// A buffer is a page of main memory that can hold the contents of a disk page.
+///
+/// Buffers are owned by the [`BufferManager`](crate::buffer::manager::BufferManager)
+/// and accessed through a [`PinnedBuffer`](crate::buffer::manager::PinnedBuffer).
+/// The buffer manager keeps track of which page a buffer holds and how often
+/// it is pinned; the buffer holds the page contents and what is needed to
+/// write them back to disk.
 pub struct Buffer {
-    file_manager: Arc<FileManager>,
-
-    log_manager: Arc<LogManager>,
-
     /// The contents of the buffer, represented as a Page.
     page: Page,
 
     /// The identifier of the disk page currently stored in this buffer, if any.
     page_id: Option<PageId>,
 
-    /// Number of times this buffer has been pinned (i.e., how many clients are currently using it).
-    pins: usize,
-
-    /// The transaction number that last modified this buffer, if any.
+    /// The transaction number that last modified this buffer, or -1 if the
+    /// buffer has not been modified since it was last written to disk.
     txnum: i32,
 
     /// The log sequence number (LSN) of the most recent log record that modified this buffer, if any.
@@ -28,18 +26,16 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub fn new(file_manager: Arc<FileManager>, log_manager: Arc<LogManager>) -> Self {
+    pub(super) fn new(page_size: usize) -> Self {
         Self {
-            file_manager: file_manager.clone(),
-            log_manager: log_manager.clone(),
-            page: Page::with_size(file_manager.page_size()),
+            page: Page::with_size(page_size),
             page_id: None,
-            pins: 0,
             txnum: -1,
             lsn: -1,
         }
     }
 
+    #[must_use]
     pub fn contents(&self) -> &Page {
         &self.page
     }
@@ -49,6 +45,7 @@ impl Buffer {
         &mut self.page
     }
 
+    #[must_use]
     pub fn page_id(&self) -> Option<&PageId> {
         self.page_id.as_ref()
     }
@@ -60,38 +57,45 @@ impl Buffer {
         }
     }
 
-    pub fn is_pinned(&self) -> bool {
-        self.pins > 0
-    }
-
+    #[must_use]
     pub fn modifying_txn(&self) -> i32 {
         self.txnum
     }
 
-    pub fn pin(&mut self) {
-        self.pins += 1;
-    }
-
-    pub fn unpin(&mut self) {
-        if self.pins > 0 {
-            self.pins -= 1;
-        }
-    }
-
-    pub(crate) fn assign_to_page(&mut self, page_id: &PageId) -> anyhow::Result<()> {
-        self.flush()?;
+    /// Writes the current contents back to disk if needed and loads the
+    /// specified page into the buffer.
+    pub(super) fn assign_to_page(
+        &mut self,
+        page_id: &PageId,
+        file_manager: &FileManager,
+        log_manager: &LogManager,
+    ) -> anyhow::Result<()> {
+        self.flush(file_manager, log_manager)?;
+        // Not assigned to any page while the contents are replaced, so a
+        // failed read does not leave the old contents under the new page id.
+        self.page_id = None;
+        file_manager.read(page_id, &mut self.page)?;
         self.page_id = Some(page_id.clone());
-        self.file_manager.read(page_id, &mut self.page)?;
-        self.pins = 0;
 
         Ok(())
     }
 
-    pub(crate) fn flush(&mut self) -> anyhow::Result<()> {
-        if self.txnum >= 0 {
-            self.log_manager.flush(self.lsn as usize)?;
-            self.file_manager
-                .write(self.page_id.as_ref().unwrap(), &self.page)?;
+    /// Writes the buffer to disk if it was modified.
+    ///
+    /// The log is flushed up to the buffer's LSN first, so the log records
+    /// describing the modification are on disk before the page is
+    /// (write-ahead logging). Afterwards the buffer counts as unmodified.
+    pub(super) fn flush(
+        &mut self,
+        file_manager: &FileManager,
+        log_manager: &LogManager,
+    ) -> anyhow::Result<()> {
+        if self.txnum >= 0
+            && let Some(page_id) = &self.page_id
+        {
+            log_manager.flush(self.lsn as usize)?;
+            file_manager.write(page_id, &self.page)?;
+            self.txnum = -1;
         }
 
         Ok(())

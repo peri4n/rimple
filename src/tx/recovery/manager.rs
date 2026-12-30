@@ -1,5 +1,5 @@
 use anyhow::anyhow;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::{
     buffer::{buffer::Buffer, manager::BufferManager},
@@ -11,7 +11,7 @@ use crate::{
 
 pub struct RecoveryManager {
     log_manager: Arc<LogManager>,
-    buffer_manager: Arc<Mutex<BufferManager>>,
+    buffer_manager: Arc<BufferManager>,
     tx_num: i32,
 }
 
@@ -19,7 +19,7 @@ impl RecoveryManager {
     pub fn new(
         tx_num: i32,
         log_manager: Arc<LogManager>,
-        buffer_manager: Arc<Mutex<BufferManager>>,
+        buffer_manager: Arc<BufferManager>,
     ) -> Self {
         StartRecord::write_to_log(&log_manager, tx_num).unwrap();
         RecoveryManager {
@@ -30,25 +30,21 @@ impl RecoveryManager {
     }
 
     pub fn commit(&mut self) -> anyhow::Result<()> {
-        self.buffer_manager.lock().unwrap().flush_all(self.tx_num)?;
+        self.buffer_manager.flush_all(self.tx_num)?;
         let lsn = CommitRecord::write_to_log(&self.log_manager, self.tx_num)?;
         self.log_manager.flush(lsn)
     }
 
     pub fn rollback(&mut self) -> anyhow::Result<()> {
         self.do_rollback()?;
-        self.buffer_manager.lock().unwrap().flush_all(self.tx_num)?;
+        self.buffer_manager.flush_all(self.tx_num)?;
         let lsn = RollbackRecord::write_to_log(&self.log_manager, self.tx_num)?;
         self.log_manager.flush(lsn)
     }
 
     pub fn recover(&mut self) -> anyhow::Result<()> {
         self.do_recover()?;
-        self.buffer_manager
-            .lock()
-            .unwrap()
-            .flush_all(self.tx_num)
-            .unwrap();
+        self.buffer_manager.flush_all(self.tx_num)?;
         let lsn = CheckpointRecord::write_to_log(&self.log_manager, self.tx_num).unwrap();
         self.log_manager.flush(lsn)
     }

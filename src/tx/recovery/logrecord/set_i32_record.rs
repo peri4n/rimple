@@ -69,14 +69,10 @@ impl LogRecord for SetI32Record {
     }
 
     fn undo(&self, ctx: &mut UndoContext) -> anyhow::Result<()> {
-        let buf_arc = ctx.buffer_manager.lock().unwrap().pin(&self.page_id)?;
-        {
-            let mut buf = buf_arc.lock().unwrap();
-            let p = buf.contents_mut();
-            p.set_i32(self.offset as usize, self.value)?;
-            buf.set_modified(self.tx_num, -1);
-        }
-        ctx.buffer_manager.lock().unwrap().unpin(buf_arc)?;
+        let pinned = ctx.buffer_manager.pin(&self.page_id)?;
+        let mut buffer = pinned.lock()?;
+        buffer.contents_mut().set_i32(self.offset as usize, self.value)?;
+        buffer.set_modified(self.tx_num, -1);
         Ok(())
     }
 }

@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     io,
-    os::unix::fs::{FileExt, OpenOptionsExt},
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -14,14 +14,14 @@ use crate::file::{Page, PageId};
 /// Manages file I/O operations with caching and page-based access.
 ///
 /// The `FileManager` provides high-level operations for reading and writing
-/// pages to disk files, with automatic file caching and synchronous I/O
-/// to ensure data durability.
+/// pages to disk files, with automatic file caching and durable writes.
 ///
 /// # Features
 ///
 /// - **Page-based access**: All I/O operations work with fixed-size pages
 /// - **File caching**: Open files are cached to avoid repeated filesystem calls  
-/// - **Synchronous I/O**: Uses `O_SYNC` flag to ensure data is written to disk
+/// - **Durable writes**: Every write is followed by [`File::sync_data`], so a
+///   page is on disk when [`write`](Self::write) returns
 /// - **Thread safety**: Uses positional I/O (`pread`/`pwrite`), so threads can
 ///   read and write different pages of the same file at the same time
 /// - **Automatic cleanup**: Removes temporary files on initialization
@@ -101,9 +101,6 @@ impl FileManager {
 
     /// Gets a file handle, using the cache or opening a new file if needed.
     ///
-    /// Files are opened with `O_SYNC` flag for synchronous I/O to ensure
-    /// data is immediately written to disk.
-    ///
     /// # Arguments
     ///
     /// * `file_path` - Path to the file to open
@@ -135,10 +132,10 @@ impl FileManager {
         );
         let file = Arc::new(
             OpenOptions::new()
-                .custom_flags(libc::O_SYNC)
                 .read(true)
                 .write(true)
                 .create(true)
+                .truncate(false)
                 .open(file_path)?,
         );
 
@@ -164,6 +161,10 @@ impl FileManager {
 
     /// Writes a page to the specified page.
     ///
+    /// The page is on disk when this returns: the write is followed by
+    /// [`File::sync_data`], which on macOS uses `F_FULLFSYNC` to flush the
+    /// drive's cache as well.
+    ///
     /// # Arguments
     ///
     /// * `page_id` - The identifier of the page to write
@@ -171,10 +172,12 @@ impl FileManager {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error if the file cannot be accessed or written.
+    /// Returns an I/O error if the file cannot be accessed, written or synced
+    /// to disk.
     pub fn write(&self, page_id: &PageId, page: &Page) -> anyhow::Result<()> {
         let file = self.get_file(page_id.path())?;
         file.write_all_at(page.content(), self.offset_of(page_id))?;
+        file.sync_data()?;
         Ok(())
     }
 

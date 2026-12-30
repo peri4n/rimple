@@ -3,7 +3,7 @@
 //! This module provides core abstractions for file-based storage including:
 //! - Page identification and addressing
 //! - Page-based data storage with type-safe serialization  
-//! - File management with caching and synchronous I/O
+//! - File management with caching and durable writes
 
 // Private modules - not exposed in public API
 pub mod manager;

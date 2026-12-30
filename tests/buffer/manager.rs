@@ -1,10 +1,12 @@
 use std::{
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
+use proptest::{collection::vec, prelude::*, sample::Index};
 use rimple::{
     buffer::manager::{BufferError, BufferManager, PinnedBuffer},
     file::{FileManager, Page, PageId},
@@ -242,4 +244,98 @@ fn an_unlogged_change_keeps_the_lsn_of_an_earlier_logged_change() {
     s.buffer_manager.flush_all(TX_1).unwrap();
 
     assert_eq!(s.records_on_disk(), vec![b"change".to_vec()]);
+}
+
+// --- properties ---------------------------------------------------------------
+
+const POOL_SIZE: usize = 3;
+const DATA_PAGES: u64 = 5;
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Pin(u64),
+    /// Drops one of the held pins.
+    Unpin(Index),
+    /// Writes a value through one of the held pins.
+    Write(Index, i32),
+    FlushAll,
+}
+
+fn any_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => (0..DATA_PAGES).prop_map(Op::Pin),
+        2 => any::<Index>().prop_map(Op::Unpin),
+        3 => (any::<Index>(), any::<i32>()).prop_map(|(pin, value)| Op::Write(pin, value)),
+        1 => Just(Op::FlushAll),
+    ]
+}
+
+fn read(buffer: &PinnedBuffer) -> i32 {
+    buffer.lock().unwrap().contents().get_i32(0).unwrap()
+}
+
+fn pinned_pages(pins: &[(u64, PinnedBuffer)]) -> HashSet<u64> {
+    pins.iter().map(|(block, _)| *block).collect()
+}
+
+proptest! {
+    // Writing back a modified buffer syncs it to disk, so keep the number of cases low.
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn pages_keep_their_latest_values_however_buffers_are_reused(
+        ops in vec(any_op(), 0..40),
+    ) {
+        // Without waiting, pinning fails at once when every buffer is pinned.
+        let s = setup(POOL_SIZE, Duration::ZERO, DATA_PAGES);
+        let mut values: HashMap<u64, i32> =
+            (0..DATA_PAGES).map(|block| (block, i32::try_from(block).unwrap())).collect();
+        let mut pins: Vec<(u64, PinnedBuffer)> = vec![];
+
+        for op in ops {
+            match op {
+                Op::Pin(block) => {
+                    let pinned = pinned_pages(&pins);
+                    let can_pin = pinned.contains(&block) || pinned.len() < POOL_SIZE;
+                    match s.buffer_manager.pin(&s.page(block)) {
+                        Ok(buffer) => {
+                            prop_assert!(can_pin, "{op:?} should have timed out");
+                            pins.push((block, buffer));
+                        }
+                        Err(err) => prop_assert!(
+                            !can_pin && matches!(err.downcast_ref(), Some(BufferError::Timeout(_))),
+                            "{op:?} failed: {err}"
+                        ),
+                    }
+                }
+                Op::Unpin(pin) if !pins.is_empty() => {
+                    pins.remove(pin.index(pins.len()));
+                }
+                Op::Write(pin, value) if !pins.is_empty() => {
+                    let (block, buffer) = &pins[pin.index(pins.len())];
+                    modify(buffer, value, TX_1, None);
+                    values.insert(*block, value);
+                }
+                Op::FlushAll => {
+                    s.buffer_manager.flush_all(TX_1).unwrap();
+                    for (block, value) in &values {
+                        prop_assert_eq!(s.value_on_disk(*block), *value, "page {}", block);
+                    }
+                }
+                Op::Unpin(_) | Op::Write(..) => {}
+            }
+
+            for (block, buffer) in &pins {
+                prop_assert_eq!(read(buffer), values[block], "page {} after {:?}", block, op);
+            }
+            let available = POOL_SIZE - pinned_pages(&pins).len();
+            prop_assert_eq!(s.buffer_manager.available().unwrap(), available);
+        }
+
+        pins.clear();
+        s.buffer_manager.flush_all(TX_1).unwrap();
+        for (block, value) in &values {
+            prop_assert_eq!(s.value_on_disk(*block), *value, "page {}", block);
+        }
+    }
 }

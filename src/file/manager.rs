@@ -52,7 +52,7 @@ impl FileManager {
             std::fs::create_dir_all(path)?;
         }
 
-        trace!("Cleaning up temporary files in directory: {:?}", path_buf);
+        trace!("Cleaning up temporary files in directory: {}", path_buf.display());
         for file in path_buf.read_dir()?.flatten() {
             let file_path = file.path();
             if file_path.to_str().is_some_and(|s| s.starts_with("temp")) {
@@ -84,18 +84,18 @@ impl FileManager {
     ///
     /// Returns an I/O error if the file cannot be opened or the cache lock fails.
     pub(crate) fn get_file(&self, file_path: &Path) -> anyhow::Result<File> {
-        debug!("Fetching file {:?}", file_path);
+        debug!("Fetching file {}", file_path.display());
         let mut open_files = self
             .open_files
             .lock()
-            .map_err(|e| anyhow::anyhow!("Failed to acquire file cache lock: {}", e))?;
+            .map_err(|error| anyhow::anyhow!("Failed to acquire file cache lock: {error}"))?;
 
         if let Some(file) = open_files.get(file_path) {
-            trace!("File was already in cache {:?}", file_path);
+            trace!("File was already in cache {}", file_path.display());
             return Ok(file.try_clone()?);
         }
 
-        trace!("File not found in cache. Creating new: {:?}", file_path);
+        trace!("File not found in cache. Creating new: {}", file_path.display());
         let file = OpenOptions::new()
             .custom_flags(libc::O_SYNC)
             .read(true)
@@ -184,7 +184,7 @@ impl FileManager {
     pub fn size(&self, path: &Path) -> anyhow::Result<u64> {
         self.get_file(path).and_then(|f| {
             f.metadata()
-                .map_err(|e| anyhow::anyhow!("Failed to get meta data of file: {}", e))
+                .map_err(|error| anyhow::anyhow!("Failed to get meta data of file: {error}"))
                 .map(|m| m.len() / self.page_size as u64)
         })
     }

@@ -17,8 +17,8 @@ impl SimpleDB {
 
     pub fn new(dirname: impl AsRef<Path>, page_size: usize) -> anyhow::Result<Self> {
         info!(
-            "Start to initialize the database in folder {:?} with page size {}",
-            dirname.as_ref(),
+            "Start to initialize the database in folder {} with page size {}",
+            dirname.as_ref().display(),
             page_size
         );
         let file_manager = Arc::new(FileManager::new(&dirname, page_size)?);
@@ -41,10 +41,12 @@ impl SimpleDB {
         })
     }
 
+    #[must_use]
     pub fn file_manager(&self) -> &FileManager {
         &self.file_manager
     }
 
+    #[must_use]
     pub fn log_manager(&self) -> &Mutex<LogManager> {
         &self.log_manager
     }

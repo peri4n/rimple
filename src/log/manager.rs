@@ -28,13 +28,13 @@ impl LogManager {
         let log_size = file_manager.size(log_file.as_path())?;
 
         let current_page = if log_size == 0 {
-            trace!("Log file at {:?} is empty. Allocating page.", log_file);
+            trace!("Log file at {} is empty. Allocating page.", log_file.display());
             let blk = file_manager.append_page(log_file.as_path())?;
             log_page.set_integer(0, file_manager.page_size() as i32)?;
             file_manager.write(&blk, &log_page)?;
             blk
         } else {
-            trace!("Log file at {:?} already exists.", log_file);
+            trace!("Log file at {} already exists.", log_file.display());
             let page = PageId::new(log_file.clone(), log_size - 1);
             file_manager.read(&page, &mut log_page)?;
             page

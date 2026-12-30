@@ -109,14 +109,14 @@ impl RecoveryManager {
         };
         for entry in self.log_manager.records().unwrap() {
             let log_record = from_page(&entry).unwrap();
-            // TODO: maybe a match statement would be better here
-            if log_record.op() == TxOp::Checkpoint {
-                return Ok(());
-            }
-            if log_record.op() == TxOp::Commit || log_record.op() == TxOp::Rollback {
-                finished_txs.push(log_record.tx_num());
-            } else if !finished_txs.contains(&log_record.tx_num()) {
-                log_record.undo(&mut ctx)?;
+            match log_record.op() {
+                TxOp::Checkpoint => return Ok(()),
+                TxOp::Commit | TxOp::Rollback => finished_txs.push(log_record.tx_num()),
+                TxOp::Start | TxOp::SetI32 | TxOp::SetString => {
+                    if !finished_txs.contains(&log_record.tx_num()) {
+                        log_record.undo(&mut ctx)?;
+                    }
+                }
             }
         }
         Ok(())

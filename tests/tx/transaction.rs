@@ -27,7 +27,7 @@ struct Db {
 }
 
 impl Db {
-    /// Creates the components and a data file with one page that stores
+    /// Creates the components and a data file with two pages that store
     /// `INITIAL_VALUE` at offset 0.
     fn new(lock_wait: Duration) -> Self {
         let tmp = tempfile::tempdir().unwrap();
@@ -42,7 +42,9 @@ impl Db {
         let data_file = tmp.path().join("data");
         let mut page = Page::with_size(PAGE_SIZE);
         page.set_i32(0, INITIAL_VALUE).unwrap();
-        file_manager.append_page_with(&data_file, &page).unwrap();
+        for _ in 0..2 {
+            file_manager.append_page_with(&data_file, &page).unwrap();
+        }
 
         Self {
             file_manager,
@@ -66,7 +68,17 @@ impl Db {
     }
 
     fn page(&self) -> PageId {
-        PageId::new(self.data_file.clone(), 0)
+        self.page_at(0)
+    }
+
+    fn page_at(&self, block: u64) -> PageId {
+        PageId::new(self.data_file.clone(), block)
+    }
+
+    /// Reads offset 0 of the page through the buffer pool, bypassing locks.
+    fn value_in_buffer_pool(&self, block: u64) -> i32 {
+        let buffer = self.buffer_manager.pin(&self.page_at(block)).unwrap();
+        buffer.lock().unwrap().contents().get_i32(0).unwrap()
     }
 
     fn value_on_disk(&self) -> i32 {
@@ -139,4 +151,50 @@ fn a_page_written_by_one_transaction_is_locked_for_others_until_rollback() {
     first.rollback().unwrap();
     second.set_int(&db.page(), 0, 2, true).unwrap();
     assert_eq!(second.get_int(&db.page(), 0).unwrap(), 2);
+}
+
+#[test]
+fn recover_undoes_only_the_changes_of_unfinished_transactions() {
+    let db = Db::new(LONG_WAIT);
+    let (first, second) = (db.page_at(0), db.page_at(1));
+
+    let mut rolled_back = db.begin();
+    rolled_back.pin(&first).unwrap();
+    rolled_back.set_int(&first, 0, 33, true).unwrap();
+    rolled_back.rollback().unwrap();
+
+    let mut committed = db.begin();
+    committed.pin(&first).unwrap();
+    committed.set_int(&first, 0, 11, true).unwrap();
+    committed.commit().unwrap();
+
+    let mut unfinished = db.begin();
+    unfinished.pin(&second).unwrap();
+    unfinished.set_int(&second, 0, 22, true).unwrap();
+
+    db.begin().recover().unwrap();
+
+    // Undoing the rolled-back change again would restore `INITIAL_VALUE`.
+    assert_eq!(db.value_in_buffer_pool(0), 11);
+    assert_eq!(db.value_in_buffer_pool(1), INITIAL_VALUE);
+}
+
+#[test]
+fn recover_stops_at_the_last_checkpoint() {
+    let db = Db::new(LONG_WAIT);
+    let page = db.page_at(1);
+    let mut unfinished = db.begin();
+    unfinished.pin(&page).unwrap();
+    unfinished.set_int(&page, 0, 22, true).unwrap();
+    db.begin().recover().unwrap(); // writes a checkpoint
+
+    // A change that is not logged, so only undoing the record from before the
+    // checkpoint could revert it.
+    {
+        let buffer = db.buffer_manager.pin(&page).unwrap();
+        buffer.lock().unwrap().contents_mut().set_i32(0, 99).unwrap();
+    }
+    db.begin().recover().unwrap();
+
+    assert_eq!(db.value_in_buffer_pool(1), 99);
 }

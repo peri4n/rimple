@@ -124,6 +124,41 @@ fn set_i32_out_of_bounds_leaves_page_unchanged() {
     assert!(page.content().iter().all(|&b| b == 0));
 }
 
+// --- u32 ------------------------------------------------------------------
+
+#[test]
+fn u32_roundtrip() {
+    let mut page = Page::with_size(12);
+    for (offset, value) in [(0, 0), (4, 42), (8, u32::MAX)] {
+        page.set_u32(offset, value).unwrap();
+        assert_eq!(page.get_u32(offset).unwrap(), value);
+    }
+}
+
+#[test]
+fn u32_is_stored_big_endian() {
+    let mut page = Page::with_size(4);
+    page.set_u32(0, 0x8102_0304).unwrap();
+    assert_eq!(page.content(), &[0x81, 0x02, 0x03, 0x04]);
+}
+
+#[test]
+fn u32_is_stored_like_a_usize() {
+    let mut page = Page::with_size(4);
+    page.set_u32(0, u32::MAX).unwrap();
+    assert_eq!(page.get_usize(0).unwrap(), u32_max());
+}
+
+#[test]
+fn u32_out_of_bounds_leaves_page_unchanged() {
+    let mut page = Page::with_size(6);
+    let err = page.set_u32(3, 1).unwrap_err();
+    assert!(matches!(page_error(err), PageError::OutOfBounds));
+    assert!(page.content().iter().all(|&b| b == 0));
+    let err = page.get_u32(3).unwrap_err();
+    assert!(matches!(page_error(err), PageError::OutOfBounds));
+}
+
 // --- usize and offsets ----------------------------------------------------
 
 fn u32_max() -> usize {

@@ -231,6 +231,61 @@ impl Page {
         self.write_4(offset, value.to_be_bytes())
     }
 
+    /// Reads a 32-bit unsigned integer from the page at the specified offset.
+    ///
+    /// The integer is stored in big-endian format.
+    ///
+    /// # Arguments
+    ///
+    /// * `offset` - The byte offset within the page to read from
+    ///
+    /// # Returns
+    ///
+    /// Returns the integer value on success.
+    ///
+    /// # Errors
+    ///
+    /// * `PageError::OutOfBounds` - If the offset + 4 bytes exceeds the page size
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use rimple::file::Page;
+    /// let page = Page::with_bytes(&[0xFF, 0xFF, 0xFF, 0xFF]);
+    /// assert_eq!(page.get_u32(0).unwrap(), u32::MAX);
+    /// ```
+    pub fn get_u32(&self, offset: usize) -> anyhow::Result<u32> {
+        Ok(u32::from_be_bytes(self.read_4(offset)?))
+    }
+
+    /// Writes a 32-bit unsigned integer to the page at the specified offset.
+    ///
+    /// The integer is stored in big-endian format. Values up to `i32::MAX`
+    /// have the same bytes as the same value written with
+    /// [`set_i32`](Self::set_i32), so always read a field with the type it was
+    /// written with.
+    ///
+    /// # Arguments
+    ///
+    /// * `offset` - The byte offset within the page to write to
+    /// * `value` - The integer value to write
+    ///
+    /// # Errors
+    ///
+    /// * `PageError::OutOfBounds` - If the offset + 4 bytes exceeds the page size
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use rimple::file::Page;
+    /// let mut page = Page::with_size(4);
+    /// page.set_u32(0, u32::MAX).unwrap();
+    /// assert_eq!(page.content(), &[0xFF, 0xFF, 0xFF, 0xFF]);
+    /// ```
+    pub fn set_u32(&mut self, offset: usize, value: u32) -> anyhow::Result<()> {
+        self.write_4(offset, value.to_be_bytes())
+    }
+
     /// Reads a `usize` from the page at the specified offset.
     ///
     /// The value is stored as an unsigned 32-bit integer: 4 bytes, big-endian.
@@ -259,7 +314,7 @@ impl Page {
     /// assert_eq!(page.get_usize(0).unwrap(), 256);
     /// ```
     pub fn get_usize(&self, offset: usize) -> anyhow::Result<usize> {
-        let value = u32::from_be_bytes(self.read_4(offset)?);
+        let value = self.get_u32(offset)?;
         usize::try_from(value).map_err(|_| Error::new(PageError::InvalidData))
     }
 
@@ -295,7 +350,7 @@ impl Page {
             value,
             max: MAX_STORED_USIZE,
         })?;
-        self.write_4(offset, stored.to_be_bytes())
+        self.set_u32(offset, stored)
     }
 
     /// Reads a position or length within this page.

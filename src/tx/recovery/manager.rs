@@ -103,7 +103,7 @@ impl RecoveryManager {
 
             log_record.undo(&mut ctx)?;
         }
-        return Ok(());
+        Ok(())
     }
 
     fn do_recover(&mut self) -> anyhow::Result<()> {

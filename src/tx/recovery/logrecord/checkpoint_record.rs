@@ -6,11 +6,11 @@ use crate::{
     tx::recovery::logrecord::{LogRecord, TxOp, UndoContext},
 };
 
-pub struct CheckpointRecord {}
+pub struct CheckpointRecord;
 
 impl CheckpointRecord {
     pub fn new() -> Self {
-        CheckpointRecord {}
+        CheckpointRecord
     }
 
     pub(crate) fn write_to_log(

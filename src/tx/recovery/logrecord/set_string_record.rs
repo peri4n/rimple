@@ -77,7 +77,7 @@ impl LogRecord for SetStringRecord {
         {
             let mut buf = buf_arc.lock().unwrap();
             let p = buf.contents_mut();
-            p.set_string(self.offset as usize, &self.value)?;
+            p.set_string(self.offset, &self.value)?;
             buf.set_modified(self.tx_num, -1);
         }
         ctx.buffer_manager.lock().unwrap().unpin(buf_arc)?;

@@ -11,6 +11,77 @@ use anyhow::Error;
 /// - **Byte arrays**: Stored with a 4-byte big-endian length prefix followed by the data
 /// - **Strings**: Stored as byte arrays with UTF-8 encoding
 ///
+/// Values have no type tags or alignment. They are written at the given offset,
+/// and the caller must remember where each value is and what type it has.
+///
+/// ## Integer (`i32`)
+///
+/// Four bytes, most significant byte first (big-endian).
+///
+/// `set_integer(offset, 0x0102_0304)`:
+///
+/// ```text
+///        offset
+///        │
+///        ▼
+/// ┌─────┬──────┬──────┬──────┬──────┬─────┐
+/// │ ... │ 0x01 │ 0x02 │ 0x03 │ 0x04 │ ... │
+/// └─────┴──────┴──────┴──────┴──────┴─────┘
+///        ╰── 4 bytes, big-endian ──╯
+/// ```
+///
+/// A negative number is stored in two's complement, e.g. `-2` → `FF FF FF FE`.
+///
+/// ## Byte array (`&[u8]`)
+///
+/// A 4-byte big-endian `i32` length prefix `n`, followed by the `n` data bytes.
+/// The whole value takes `4 + n` bytes.
+///
+/// `set_bytes(offset, &[0xDE, 0xAD, 0xBE])`:
+///
+/// ```text
+///        offset                      offset + 4
+///        │                           │
+///        ▼                           ▼
+/// ┌─────┬──────┬──────┬──────┬──────┬──────┬──────┬──────┬─────┐
+/// │ ... │ 0x00 │ 0x00 │ 0x00 │ 0x03 │ 0xDE │ 0xAD │ 0xBE │ ... │
+/// └─────┴──────┴──────┴──────┴──────┴──────┴──────┴──────┴─────┘
+///        ╰───── length n = 3 ──────╯ ╰── n data bytes ──╯
+/// ```
+///
+/// An empty slice is stored as just the length prefix `00 00 00 00`.
+///
+/// ## String (`&str`)
+///
+/// Stored exactly like a byte array, using the string's UTF-8 bytes. The
+/// length prefix counts **bytes**, not characters.
+///
+/// `set_string(offset, "hé")` (`é` is two bytes in UTF-8, `0xC3 0xA9`):
+///
+/// ```text
+///        offset                      offset + 4
+///        │                           │
+///        ▼                           ▼
+/// ┌─────┬──────┬──────┬──────┬──────┬──────┬──────┬──────┬─────┐
+/// │ ... │ 0x00 │ 0x00 │ 0x00 │ 0x03 │ 0x68 │ 0xC3 │ 0xA9 │ ... │
+/// └─────┴──────┴──────┴──────┴──────┴──────┴──────┴──────┴─────┘
+///        ╰───── length n = 3 ──────╯ ╰─'h'╯ ╰─── 'é' ───╯
+/// ```
+///
+/// ## Example: several values in one page
+///
+/// ```text
+/// set_integer(0, 7); set_string(4, "ab"); set_integer(10, -1);
+///
+///  0             4             8       10            14
+///  │             │             │       │             │
+///  ▼             ▼             ▼       ▼             ▼
+/// ┌─────────────┬─────────────┬───────┬─────────────┬─────┐
+/// │ 00 00 00 07 │ 00 00 00 02 │ 61 62 │ FF FF FF FF │ ... │
+/// └─────────────┴─────────────┴───────┴─────────────┴─────┘
+///  ╰── int 7 ──╯ ╰─── string "ab" ───╯ ╰─ int -1 ──╯
+/// ```
+///
 /// # TODO
 /// - Add support for other primitive types (e.g. i64, f32, f64, dates, etc.)
 /// - Add support for null-terminated strings

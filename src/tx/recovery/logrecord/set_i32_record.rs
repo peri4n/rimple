@@ -58,7 +58,7 @@ impl SetI32Record {
         page.set_integer(opos, offset as i32)?;
         page.set_integer(vpos, value)?;
 
-        log_manager.lock().unwrap().append(&page.content())
+        log_manager.lock().unwrap().append(page.content())
     }
 }
 

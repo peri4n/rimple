@@ -24,7 +24,7 @@ impl CommitRecord {
         page.set_integer(0, TxOp::Commit as i32)?;
         page.set_integer(std::mem::size_of::<i32>(), tx_num)?;
 
-        log_manager.lock().unwrap().append(&page.content())
+        log_manager.lock().unwrap().append(page.content())
     }
 }
 

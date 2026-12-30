@@ -29,7 +29,14 @@ pub struct FileManager {
 }
 
 impl FileManager {
+    /// Name prefix of temporary files, which are removed on initialization.
+    pub const TEMP_FILE_PREFIX: &'static str = "temp";
+
     /// Creates a new file manager for the specified directory and page size.
+    ///
+    /// The directory is created if it does not exist. Temporary files left
+    /// over from a previous run are removed: these are the files directly in
+    /// the directory whose name starts with [`TEMP_FILE_PREFIX`](Self::TEMP_FILE_PREFIX).
     ///
     /// # Arguments
     ///
@@ -42,7 +49,8 @@ impl FileManager {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error if the directory cannot be created or accessed.
+    /// Returns an I/O error if the directory cannot be created or accessed,
+    /// or if a temporary file cannot be removed.
     pub fn new(path: impl AsRef<Path>, page_size: usize) -> io::Result<Self> {
         debug!("Start to initialize file manager");
         let path_buf = path.as_ref().to_path_buf();
@@ -53,10 +61,15 @@ impl FileManager {
         }
 
         trace!("Cleaning up temporary files in directory: {}", path_buf.display());
-        for file in path_buf.read_dir()?.flatten() {
-            let file_path = file.path();
-            if file_path.to_str().is_some_and(|s| s.starts_with("temp")) {
-                std::fs::remove_file(file_path)?;
+        for entry in path_buf.read_dir()?.flatten() {
+            let is_temp_file = entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(Self::TEMP_FILE_PREFIX)
+                && entry.file_type()?.is_file();
+            if is_temp_file {
+                trace!("Removing temporary file: {}", entry.path().display());
+                std::fs::remove_file(entry.path())?;
             }
         }
 
@@ -211,6 +224,41 @@ pub(crate) mod test {
 
         // test + verify
         assert_eq!(fm.page_size(), 4096);
+    }
+
+    #[test]
+    fn temporary_files_are_removed_on_initialization() {
+        // setup
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("temp1"), b"scratch").unwrap();
+        std::fs::write(tmp.path().join("tempfile.tbl"), b"scratch").unwrap();
+
+        // test
+        FileManager::new(&tmp, 4096).unwrap();
+
+        // verify
+        assert!(!tmp.path().join("temp1").exists());
+        assert!(!tmp.path().join("tempfile.tbl").exists());
+    }
+
+    #[test]
+    fn other_files_are_kept_on_initialization() {
+        // setup: the directory name starts with "temp", the file names do not
+        let tmp = tempfile::tempdir().unwrap();
+        let db_dir = tmp.path().join("tempdb");
+        std::fs::create_dir(&db_dir).unwrap();
+        for name in ["simpledb.log", "students.tbl", "not_temp", "TEMP"] {
+            std::fs::write(db_dir.join(name), b"data").unwrap();
+        }
+        std::fs::create_dir(db_dir.join("tempdir")).unwrap();
+
+        // test
+        FileManager::new(&db_dir, 4096).unwrap();
+
+        // verify
+        for name in ["simpledb.log", "students.tbl", "not_temp", "TEMP", "tempdir"] {
+            assert!(db_dir.join(name).exists(), "{name} should be kept");
+        }
     }
 
     #[test]

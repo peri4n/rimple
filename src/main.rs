@@ -1,10 +1,6 @@
 
 use ::log::info;
-
-mod buffer;
-mod db;
-mod file;
-mod log;
+use rimple::db;
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
@@ -19,7 +15,7 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod test {
 
-    use crate::db::SimpleDB;
+    use rimple::db::SimpleDB;
 
     fn new_test_db(page_size: usize) -> (tempfile::TempDir, SimpleDB) {
         let tmp = tempfile::tempdir().expect("tempdir");

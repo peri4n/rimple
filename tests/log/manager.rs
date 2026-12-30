@@ -300,3 +300,25 @@ fn record_length_beyond_the_page_ends_iteration() {
     let got: Vec<_> = lm.records().unwrap().map(|e| parse_entry(&e)).collect();
     assert_eq!(got, vec![("new".to_string(), 2)]);
 }
+
+#[test]
+fn iteration_stays_ended_after_a_damaged_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("logfile");
+    let fm = Arc::new(FileManager::new(tmp.path(), 4096).unwrap());
+    let page_id = |block| rimple::file::PageId::new(path.clone(), block);
+    fm.write(&page_id(0), &log_page_with(4096, &[mk_record("oldest", 1)])).unwrap();
+    let mut broken = Page::with_size(4096);
+    broken.set_i32(0, -1).unwrap();
+    fm.write(&page_id(1), &broken).unwrap();
+    fm.write(&page_id(2), &log_page_with(4096, &[mk_record("newest", 2)])).unwrap();
+
+    let lm = LogManager::new(fm, &path).unwrap();
+    let mut records = lm.records().unwrap();
+
+    assert_eq!(parse_entry(&records.next().unwrap()), ("newest".to_string(), 2));
+    // The damaged page ends the iteration; the records before it are not
+    // returned on later calls either.
+    assert!(records.next().is_none());
+    assert!(records.next().is_none());
+}

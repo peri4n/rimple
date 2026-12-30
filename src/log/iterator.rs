@@ -27,14 +27,12 @@ pub struct LogIterator {
     /// Offset of the next record within `page`.
     current_position: usize,
 
-    /// The identifier of the log page currently being read.
-    blk: PageId,
+    /// The identifier of the log page currently being read, or `None` once
+    /// the iteration has ended.
+    blk: Option<PageId>,
 
     /// The contents of the log page currently being read.
     page: Page,
-
-    /// Set once the iteration has ended, so it stays ended.
-    done: bool,
 }
 
 impl LogIterator {
@@ -56,29 +54,9 @@ impl LogIterator {
         Ok(Self {
             file_manager,
             current_position,
-            blk,
+            blk: Some(blk),
             page,
-            done: false,
         })
-    }
-
-    /// Returns the next record, or `None` at the end of the log or if a page
-    /// cannot be read or is damaged.
-    fn read_next(&mut self) -> Option<Vec<u8>> {
-        // Skip to the previous page until one with a record left is found.
-        // Empty pages are skipped as well.
-        while self.current_position >= self.page.len() {
-            if self.blk.block_no() == 0 {
-                return None;
-            }
-            self.blk = PageId::new(self.blk.path().to_path_buf(), self.blk.block_no() - 1);
-            self.file_manager.read(&self.blk, &mut self.page).ok()?;
-            self.current_position = read_boundary(&self.page).ok()?;
-        }
-
-        let record = self.page.get_bytes(self.current_position).ok()?.to_vec();
-        self.current_position += std::mem::size_of::<i32>() + record.len();
-        Some(record)
     }
 }
 
@@ -86,13 +64,25 @@ impl Iterator for LogIterator {
     type Item = Vec<u8>;
 
     /// Returns the next record, moving to the previous log page when the
-    /// current one is exhausted.
+    /// current one is exhausted. Returns `None` at the end of the log, or if
+    /// a page cannot be read or is damaged.
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
+        // The block is only put back once a record was found. If any step
+        // below returns early, it stays `None` and the iteration has ended.
+        let mut blk = self.blk.take()?;
+
+        // Move to the previous page until one with a record left is found.
+        // Empty pages are skipped as well.
+        while self.current_position >= self.page.len() {
+            let previous = blk.block_no().checked_sub(1)?;
+            blk = PageId::new(blk.path().to_path_buf(), previous);
+            self.file_manager.read(&blk, &mut self.page).ok()?;
+            self.current_position = read_boundary(&self.page).ok()?;
         }
-        let record = self.read_next();
-        self.done = record.is_none();
-        record
+
+        let record = self.page.get_bytes(self.current_position).ok()?.to_vec();
+        self.current_position += std::mem::size_of::<i32>() + record.len();
+        self.blk = Some(blk);
+        Some(record)
     }
 }
